@@ -43,7 +43,7 @@ test('a remembered scan is dated, and can be run again', async (t) => {
   const { host, close } = inspector.getPanel();
   const main = host.shadowRoot.querySelector('main');
   assert.match(main.textContent, /Boîte parcourue le .*n'est plus lisible/);
-  host.shadowRoot.querySelector('header button').click();
+  [...host.shadowRoot.querySelectorAll('header button')].find((b) => b.textContent.startsWith('Reparcourir')).click();
   await inspector.getPanel().ready;
   assert.doesNotMatch(main.textContent, /Boîte parcourue le/);
   close();
@@ -221,6 +221,48 @@ test('opens inside the page under the breadcrumb, or over it', async (t) => {
   await inspector.openPanel({ delay: 0 });
   assert.equal(inspector.getPanel().host.parentElement, document.body);
   inspector.getPanel().close();
+});
+
+test('options apply at once, without a new scan, and are kept', async (t) => {
+  const page = document.createElement('div');
+  page.innerHTML = '<div class="arbo"><a href="/">FORUM</a></div>';
+  document.body.append(page);
+  t.after(async () => { page.remove(); await inspector.setDisplay('page', memoryStore()); });
+  const store = memoryStore();
+  const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(FULL) } });
+  await inspector.start(store);
+  await inspector.openPanel({ delay: 0, store });
+  const { host, close } = inspector.getPanel();
+  const root = host.shadowRoot;
+  const choose = async (value) => {
+    const radio = root.querySelector('input[value=' + value + ']');
+    radio.click();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const options = root.querySelector('.options');
+  assert.equal(options.hidden, true);
+  [...root.querySelectorAll('header button')].find((b) => b.textContent === 'Options').click();
+  assert.equal(options.hidden, false);
+  assert.deepEqual([...options.querySelectorAll('input:checked')].map((i) => i.value), ['top', 'page']);
+
+  const [sent, content] = [calls.length, root.querySelector('main section')];
+  await choose('overlay');
+  assert.equal(host.parentElement, document.body);
+  assert.equal(root.querySelector('.panel').getAttribute('role'), 'dialog');
+  await choose('hidden');
+  assert.equal(page.querySelector('button'), null);
+  await choose('page');
+  assert.equal(host.parentElement, page);
+  assert.equal(calls.length, sent);
+  assert.ok(content && root.querySelector('main section') === content); // moved, not rebuilt
+  assert.deepEqual([store.values.get('button-place'), store.values.get('display')], ['hidden', 'page']);
+
+  t.mock.method(console, 'warn', () => {});
+  store.set = async () => { throw new Error('full'); };
+  await choose('top');
+  assert.match(options.textContent, /pas pu être enregistré/);
+  assert.ok(page.querySelector('button'));
+  close();
 });
 
 test('colours follow the forum and stay readable', () => {

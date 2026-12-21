@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.4.0
+// @version      0.5.0
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.5.0 - Options dans l'inspecteur, plus dans le menu de l'extension
 //   0.4.0 - S'affiche dans la page (ou par-dessus, au choix), avec les couleurs du forum
 //   0.3.1 - Bouton dans la barre du haut, a gauche de Recherche, au choix
 //   0.3.0 - Comparaison des positions DT avec les drapeaux du script Multi MP, bouton en bas de page au choix
@@ -30,7 +31,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.4.0';
+  const VERSION = '0.5.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -819,6 +820,8 @@
     button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
     details.view { margin:12px 0; } details.view > summary { font-weight:600; } input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; margin:4px 0; }
     textarea { box-sizing:border-box; width:100%; font:12px/1.5 ui-monospace, monospace; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:6px 8px; }
+    .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
+    fieldset { border:0; margin:0; padding:0; } legend { font-weight:600; padding:0; } label { display:block; cursor:pointer; }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; } .dim { color:var(--dim); } a { color:var(--link); }
     .ok b { color:var(--ok); } .warn b { color:var(--warn); } .bad b { color:var(--bad); } .info b { color:var(--dim); }
     li.finding { display:flex; gap:8px; } li.finding b { flex:0 0 72px; font-weight:600; }
@@ -1157,11 +1160,39 @@
 
   async function setDisplay(value, store = extensionStore) {
     display = value;
-    if (panel) panel.close();
+    if (panel) panel.settle();
     await store.set('display', value);
   }
 
   let panel = null;
+
+  function renderOptions(store) {
+    const status = h('span', { class: 'dim', role: 'status' });
+    const group = (name, legend, choices, current, apply) => h('fieldset', {}, h('legend', {}, legend),
+      choices.map(([value, label]) => {
+        const radio = h('input', { type: 'radio', name, value });
+        radio.checked = value === current;
+        radio.addEventListener('change', async () => {
+          try {
+            await apply(value, store);
+            status.textContent = '';
+          } catch (error) {
+            console.warn('[MPStorage Inspector] option non enregistrée', error);
+            status.textContent = 'Le choix n\'a pas pu être enregistré : il ne vaut que pour cette page.';
+          }
+        });
+        return h('label', {}, radio, ' ', label);
+      }));
+    return h('div', { class: 'options', hidden: '' },
+      group('place', 'Bouton MPStorage', [
+        ['top', 'À côté de « FORUM HardWare.fr »'],
+        ['bar', 'Dans la barre du haut'],
+        ['bottom', 'En bas de page'],
+        ['hidden', 'Masqué (ouverture par le menu de l\'extension)'],
+      ], buttonPlace, setPlace),
+      group('display', 'Affichage', [['page', 'Dans la page'], ['overlay', 'Par-dessus la page']], display, setDisplay),
+      status);
+  }
 
   function openPanel(options = {}) {
     if (panel) {
@@ -1171,7 +1202,7 @@
     const previousFocus = document.activeElement;
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'open' });
-    const breadcrumb = display === 'page' ? document.querySelector('.arbo') : null;
+    let inPage = false;
     const scrollBefore = window.scrollY;
     let scrolled = false;
     let controller = null;
@@ -1187,7 +1218,7 @@
     };
     const onKey = (event) => {
       // Inside the page, Escape may be meant for something else, such as a reply being written.
-      if (event.key === 'Escape' && (!breadcrumb || document.activeElement === host)) close();
+      if (event.key === 'Escape' && (!inPage || document.activeElement === host)) close();
     };
     const run = async (rescan) => {
       if (controller) controller.abort();
@@ -1212,28 +1243,51 @@
     };
 
     const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(true); } }, 'Reparcourir la boîte');
-    const box = h('div', { class: 'panel ' + (breadcrumb ? 'page' : 'overlay'), role: breadcrumb ? 'region' : 'dialog', 'aria-label': 'MPStorage Inspector' },
+    const settings = renderOptions(options.store || extensionStore);
+    const settingsButton = h('button', {
+      type: 'button',
+      'aria-expanded': 'false',
+      onclick: () => {
+        settings.hidden = !settings.hidden;
+        settingsButton.setAttribute('aria-expanded', String(!settings.hidden));
+      },
+    }, 'Options');
+    const box = h('div', { 'aria-label': 'MPStorage Inspector' },
       h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · lecture seule')),
         link(REPOSITORY, 'GitHub'),
-        refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
-      main);
+        settingsButton, refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
+      settings, main);
     applyTheme(box, readForumTheme());
     root.append(h('style', {}, CSS), box);
-    if (breadcrumb) {
+    /** Puts the panel where the display option says. Moving it keeps its content. */
+    const settle = () => {
+      const breadcrumb = display === 'page' ? document.querySelector('.arbo') : null;
+      const focused = root.activeElement;
+      inPage = Boolean(breadcrumb);
+      box.className = 'panel ' + (inPage ? 'page' : 'overlay');
+      box.setAttribute('role', inPage ? 'region' : 'dialog');
       // Inline styles, because the panel's own sheet resets its host. HFR floats the breadcrumb: a margin would vanish above.
-      host.style.cssText = 'display:block; clear:both; padding:12px 0;';
-      breadcrumb.after(host);
-    } else document.body.append(host);
+      host.style.cssText = inPage ? 'display:block; clear:both; padding:12px 0;' : '';
+      if (inPage) breadcrumb.after(host);
+      else document.body.append(host);
+      if (focused) {
+        focused.focus({ preventScroll: true });
+        if (inPage) scrollToPanel();
+      }
+    };
+    const scrollToPanel = () => {
+      const { top } = host.getBoundingClientRect();
+      if (top >= 0 && top <= window.innerHeight * 0.7) return;
+      scrolled = true;
+      host.scrollIntoView({ block: 'start' });
+    };
+    settle();
     document.addEventListener('keydown', onKey, true);
     const reveal = () => {
-      const { top } = host.getBoundingClientRect();
-      if (breadcrumb && (top < 0 || top > window.innerHeight * 0.7)) {
-        scrolled = true;
-        host.scrollIntoView({ block: 'start' });
-      }
+      if (inPage) scrollToPanel();
       refresh.focus({ preventScroll: true });
     };
-    panel = { focus: reveal, ready: null, host, close };
+    panel = { focus: reveal, ready: null, host, close, settle };
     reveal();
     panel.ready = run(false);
     return panel.ready;
@@ -1289,6 +1343,8 @@
     return true;
   }
 
+  let buttonPlace = 'top';
+
   async function readPlace(store) {
     try {
       const place = await store.get('button-place');
@@ -1300,6 +1356,7 @@
   }
 
   function showButton(place) {
+    buttonPlace = place;
     const current = document.getElementById(BUTTON_ID);
     if (current) current.remove();
     if (place === 'hidden' || (place === 'bottom' && addFooterLink()) || (place === 'bar' && addBarLink())) return;
@@ -1335,11 +1392,5 @@
     ? GM_registerMenuCommand
     : (name, run) => GM.registerMenuCommand(name, run);
   register('Inspecter MPStorage', () => openPanel());
-  register('Bouton : à côté de « FORUM HardWare.fr »', () => setPlace('top'));
-  register('Bouton : dans la barre du haut, à gauche de Recherche', () => setPlace('bar'));
-  register('Bouton : en bas de page, discret', () => setPlace('bottom'));
-  register('Bouton : masqué', () => setPlace('hidden'));
-  register('Affichage : dans la page', () => setDisplay('page'));
-  register('Affichage : par-dessus la page', () => setDisplay('overlay'));
   start();
 })();

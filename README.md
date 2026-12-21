@@ -10,9 +10,9 @@ Userscript pour [forum.hardware.fr](https://forum.hardware.fr) qui montre ce que
 2. [Cliquer ici pour installer le script](https://github.com/ForumHFR/hfr-mpstorage-inspector/raw/refs/heads/master/hfr-mpstorage-inspector.user.js)
 3. Aller sur le forum, connecté, puis cliquer sur **MPStorage** dans le fil d'Ariane, en haut de page
 
-Aucune lecture ne se lance tant que vous n'avez pas cliqué. Le menu de l'extension propose aussi **Inspecter MPStorage**, et permet de déplacer le bouton dans la barre du haut ou en bas de page, ou de le masquer.
+Aucune lecture ne se lance tant que vous n'avez pas cliqué. Le menu de l'extension propose aussi **Inspecter MPStorage**, utile si le bouton est masqué.
 
-L'inspecteur s'ouvre dans la page, sous le fil d'Ariane, avec les couleurs de votre forum. Le menu permet aussi de l'afficher par-dessus la page.
+L'inspecteur s'ouvre dans la page, sous le fil d'Ariane, avec les couleurs de votre forum. **Options**, dans sa barre de titre, permet de l'afficher par-dessus la page et de changer la place du bouton.
 
 La première fois, le script parcourt toute la boîte de MP, puis il retient où sont les MP de stockage (numéro, page, date) et les titres des DT qui ont une position enregistrée, dans le stockage de l'extension et séparément pour chaque compte. Le stockage lui-même n'est jamais conservé : il est relu à chaque ouverture. **Reparcourir la boîte** relance une recherche complète.
 

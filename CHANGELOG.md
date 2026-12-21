@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 — 2026-12-21
+
+- Options dans l'inspecteur : place du bouton et affichage, appliqués tout de suite (#13)
+- Le menu de l'extension ne garde que « Inspecter MPStorage »
+
 ## 0.4.0 — 2026-12-21
 
 - L'inspecteur s'affiche dans la page, sous le fil d'Ariane. L'affichage par-dessus reste possible, dans le menu de l'extension (#12)
