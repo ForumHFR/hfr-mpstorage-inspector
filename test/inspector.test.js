@@ -265,6 +265,27 @@ test('inconsistent positions are explained', () => {
   assert.equal(inspector.decodeFlags(null), null);
 });
 
+test('Multi MP flags: the value alone, the whole storage, or a string', () => {
+  const flags = { 7: flag(7, 2, 70, link(7, 2, 70)), 8: null };
+  const expected = [{ id: 7, page: 2, message: 70 }];
+  for (const value of [flags, { 'hfr-multimp-flags': flags, 'hfr-multimp-signatures': {} }, { 'hfr-multimp-flags': JSON.stringify(flags) }, JSON.stringify(flags)]) {
+    assert.deepEqual(inspector.parseMultiMp(JSON.stringify(value)), expected);
+  }
+  for (const text of ['', 'nope', '[]', '{}', 'null', '{"hfr-multimp-flags":3}', '{"a":{"page":1}}', JSON.stringify(FULL)]) {
+    assert.equal(inspector.parseMultiMp(text), null, text);
+  }
+});
+
+test('Multi MP comparison: who is ahead, using messages before pages', () => {
+  const local = [[1, 5, 50], [2, 1, 10], [3, 2, 30], [4, 9, 90], [6, 4, null]].map(([id, page, message]) => ({ id, page, message }));
+  const shared = { list: [flag(1, 5, 40), flag('1', 1, 5), flag(2, 1, 20), flag(3, 3, 30), flag(5, 1, 1), flag(6, 3, 60), null] };
+  const rows = inspector.compareWithMultiMp(local, shared);
+  assert.deepEqual(rows.map((r) => [r.id, r.state]),
+    [[6, 'multimp-ahead'], [1, 'multimp-ahead'], [4, 'multimp-only'], [2, 'shared-ahead'], [5, 'shared-only'], [3, 'same']]);
+  assert.equal(rows[1].shared.message, 40); // the furthest of two shared entries
+  assert.ok(inspector.compareWithMultiMp(local, undefined).every((r) => r.state === 'multimp-only'));
+});
+
 test('DT titles come from the inbox, are remembered, and absences need a full scan', async (t) => {
   login('Alice');
   t.after(() => login(null));

@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.2.0
+// @version      0.3.0
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.3.0 - Comparaison des positions DT avec les drapeaux du script Multi MP
 //   0.2.0 - Vues des positions DT et de la liste noire, stockage a l'abandon, bouton sur les pages du forum
 //   0.1.1 - Retient les MP trouves : la boite n'est plus reparcourue a chaque ouverture
 //   0.1.0 - Premiere version : recherche des MP de stockage, doublons, sante, cles par script, arbre, exports
@@ -27,7 +28,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -499,9 +500,7 @@
     return list.map((flag) => {
       const problems = [];
       if (!isObject(flag)) return { id: null, title: null, page: null, message: null, writer: '', problems: ['entrée illisible'] };
-      const id = positiveInteger(flag.post);
-      const page = positiveInteger(flag.page);
-      const message = typeof flag.href === 'string' ? positiveInteger(flag.href.replace(/^#?t/, '')) : null;
+      const { id, page, message } = positionOf(flag);
       const title = id !== null && Object.hasOwn(threads, id) ? threads[id] : undefined;
       if (id === null) problems.push('numéro de MP absent ou invalide');
       else if (typeof flag.post === 'string') problems.push('numéro enregistré comme texte, que DTCloud et HFR4K ne retrouvent pas');
@@ -516,6 +515,68 @@
         writer: typeof flag.uri === 'string' ? 'DTCloud' : 'HFR4K',
       };
     });
+  }
+
+  // ---------------------------------------------------------------------
+  // Multi MP (PetitJean, Rucous) keeps its flags in its own extension storage: { <thread id>: flag }.
+  // ---------------------------------------------------------------------
+
+  const MULTIMP_KEY = 'hfr-multimp-flags';
+
+  function positionOf(flag, id = flag.post) {
+    return {
+      id: positiveInteger(id),
+      page: positiveInteger(flag.page),
+      message: typeof flag.href === 'string' ? positiveInteger(flag.href.replace(/^#?t/, '')) : null,
+    };
+  }
+
+  /** Accepts the flags alone or the script's whole storage. Returns positions, or null. */
+  function parseMultiMp(text) {
+    let value;
+    try {
+      value = JSON.parse(text);
+      if (isObject(value) && Object.hasOwn(value, MULTIMP_KEY)) value = value[MULTIMP_KEY];
+      if (typeof value === 'string') value = JSON.parse(value);
+    } catch (_) {
+      return null;
+    }
+    if (!isObject(value)) return null;
+    const positions = Object.entries(value)
+      .filter(([, flag]) => isObject(flag))
+      .map(([id, flag]) => positionOf(flag, id))
+      .filter((position) => position.id !== null && (position.page !== null || position.message !== null));
+    return positions.length ? positions : null;
+  }
+
+  /** Positive when a is further than b. Message numbers only grow, so they win over pages. */
+  function comparePositions(a, b) {
+    if (a.message !== null && b.message !== null) return a.message - b.message;
+    return a.page !== null && b.page !== null ? a.page - b.page : 0;
+  }
+
+  const DIFFERENCES = ['multimp-ahead', 'multimp-only', 'shared-ahead', 'shared-only', 'same'];
+
+  /** Every thread known to either side, the ones that Multi MP would add or move forward first. */
+  function compareWithMultiMp(local, flags) {
+    const shared = new Map();
+    for (const flag of listOf(flags) || []) {
+      const position = isObject(flag) ? positionOf(flag) : { id: null };
+      if (position.id === null) continue;
+      const known = shared.get(position.id);
+      if (!known || comparePositions(position, known) > 0) shared.set(position.id, position);
+    }
+    const own = new Map(local.map((position) => [position.id, position]));
+    return [...new Set([...own.keys(), ...shared.keys()])].map((id) => {
+      const a = own.get(id) || null;
+      const b = shared.get(id) || null;
+      const gap = a && b ? comparePositions(a, b) : 0;
+      let state = 'same';
+      if (!b) state = 'multimp-only';
+      else if (!a) state = 'shared-only';
+      else if (gap) state = gap > 0 ? 'multimp-ahead' : 'shared-ahead';
+      return { id, state, multimp: a, shared: b };
+    }).sort((x, y) => DIFFERENCES.indexOf(x.state) - DIFFERENCES.indexOf(y.state) || y.id - x.id);
   }
 
   /** Usernames sorted, with those that only differ by case or invisible characters marked. */
@@ -756,6 +817,7 @@
     button { font:inherit; color:inherit; background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:3px 10px; cursor:pointer; }
     button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
     details.view { margin:12px 0; } details.view > summary { font-weight:600; } input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; margin:4px 0; }
+    textarea { box-sizing:border-box; width:100%; font:12px/1.5 ui-monospace, monospace; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:6px 8px; }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; } .dim { color:var(--dim); } a { color:var(--link); }
     .ok b { color:var(--ok); } .warn b { color:var(--warn); } .bad b { color:var(--bad); } .info b { color:var(--dim); }
     li.finding { display:flex; gap:8px; } li.finding b { flex:0 0 72px; font-weight:600; }
@@ -844,6 +906,42 @@
     return link(ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + row.id + '&page=1', 'MP\u00a0' + row.id);
   }
 
+  function positionLink({ id, page, message }, label) {
+    return link(ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + id + '&page=' + (page || 1) + '&p=1' + (message ? '#t' + message : ''), label);
+  }
+
+  const DIFFERENCE_LABELS = {
+    'multimp-ahead': 'Multi MP est plus avancé',
+    'multimp-only': 'seulement dans Multi MP',
+    'shared-ahead': 'le MPStorage est plus avancé',
+    'shared-only': 'seulement dans le MPStorage',
+  };
+
+  function renderComparison(entry, threads) {
+    const result = h('div', { role: 'status' });
+    const input = h('textarea', { rows: '4', spellcheck: 'false', 'aria-label': 'Drapeaux de Multi MP' });
+    const compare = () => {
+      const local = parseMultiMp(input.value);
+      if (!local) {
+        result.replaceChildren(h('p', {}, 'Aucun drapeau trouvé dans ce texte. Collez tout le contenu de l\'onglet Stockage, ou la valeur de « ' + MULTIMP_KEY + ' ».'));
+        return;
+      }
+      const rows = compareWithMultiMp(local, entry.mpFlags);
+      const different = rows.filter((row) => row.state !== 'same');
+      const count = (state) => rows.filter((row) => row.state === state).length;
+      const cell = (position) => (position ? positionLink(position, position.page ? 'page ' + position.page : 'ouvrir') : '');
+      result.replaceChildren(
+        h('p', {}, plural(local.length, 'drapeau', 'drapeaux') + ' dans Multi MP : ' + count('multimp-ahead') + ' en avance sur le MPStorage, '
+          + count('multimp-only') + ' qui n\'y ' + (count('multimp-only') > 1 ? 'sont' : 'est') + ' pas, ' + count('shared-ahead') + ' en retard, ' + count('same') + ' à la même position.'),
+        different.length ? table(['MP', 'Multi MP', 'MPStorage', 'Écart'], different.map((row) => [
+          threads[row.id] || 'MP\u00a0' + row.id, cell(row.multimp), cell(row.shared), DIFFERENCE_LABELS[row.state]])) : '',
+        count('multimp-only') ? h('p', { class: 'dim' }, 'Multi MP garde aussi les MP à deux. DTCloud, lui, ne partage que les DT.') : '');
+    };
+    return h('details', { class: 'view' }, h('summary', {}, 'Comparer avec Multi MP'),
+      h('p', {}, 'Le script Multi MP garde ses drapeaux dans Tampermonkey, sans les partager. Passez Tampermonkey en mode avancé, ouvrez Multi MP, copiez le contenu de l\'onglet Stockage et collez-le ici. Ce texte reste dans la page et n\'est pas enregistré.'),
+      input, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: compare }, 'Comparer')), result);
+  }
+
   function renderFlags(value, threads) {
     const items = decodeFlags(value, threads);
     if (!items) return null;
@@ -851,9 +949,8 @@
     return [
       h('p', {}, plural(items.length, 'position') + (odd ? ', dont ' + odd + ' à vérifier' : '') + '. Les dernières enregistrées sont en général en haut.'),
       table(['DT', 'Page', 'Écrit par', 'À vérifier'], items.reverse().map((item) => {
-        const href = ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + item.id + '&page=' + (item.page || 1) + '&p=1' + (item.message ? '#t' + item.message : '');
         return [
-          item.id ? link(href, item.title || 'MP\u00a0' + item.id) : 'inconnu',
+          item.id ? positionLink(item, item.title || 'MP\u00a0' + item.id) : 'inconnu',
           item.page ? String(item.page) : '', item.writer, item.problems.join(', ')];
       })),
       h('p', { class: 'dim' }, '« Écrit par » est déduit de la forme de chaque position : un autre outil peut écrire de la même façon.'),
@@ -966,7 +1063,7 @@
         ? table(['Clé', 'Contenu', 'Scripts connus', 'Éléments', 'Taille', 'Dernière écriture', 'Âge'], storage.inventory.map((item) => [
           item.key, item.label || 'inconnu', item.tools.join(', ') || 'inconnus',
           item.count === null ? '' : String(item.count), formatSize(item.size), item.stamp || '', item.age]))
-        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'), ...renderViews(storage.entry, threads));
+        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'), ...renderViews(storage.entry, threads), renderComparison(storage.entry, threads));
     }
     if (storage.parsed.ok) {
       const tree = renderTree(storage.value);
@@ -1024,7 +1121,8 @@
           onProgress: (page, last) => { progress.textContent = 'Lecture de la boîte de MP, page ' + page + (last > page ? ' sur ' + last + ' ou plus' : '') + '…'; },
         });
         if (current.signal.aborted) return;
-        main.replaceChildren(...renderSummary(report), ...report.storages.map((storage) => renderStorage(storage, report.threads)));
+        const titles = Object.fromEntries(report.scan.rows.map((row) => [row.id, row.subject]));
+        main.replaceChildren(...renderSummary(report), ...report.storages.map((storage) => renderStorage(storage, { ...titles, ...report.threads })));
       } catch (error) {
         if (current.signal.aborted) return;
         if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
@@ -1097,7 +1195,7 @@
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, start, toggleButton, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, parseMultiMp, compareWithMultiMp, start, toggleButton, openPanel, getPanel: () => panel,
     };
     return;
   }

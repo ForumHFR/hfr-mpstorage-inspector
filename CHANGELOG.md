@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 — 2026-12-21
+
+- Comparaison des positions DT du MPStorage avec les drapeaux du script Multi MP, collés depuis Tampermonkey : absents, en avance ou en retard (#8)
+
 ## 0.2.0 — 2026-12-21
 
 - Vue des positions de lecture des DT : titre, page, lien direct et script d'origine probable (#1)

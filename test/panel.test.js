@@ -67,6 +67,29 @@ test('readable views: DT links, blacklist search', async () => {
   close();
 });
 
+test('Multi MP comparison: pasted text is compared, not sent nor stored', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const store = memoryStore();
+  const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }, { id: 100001, subject: 'DT test' }])], docs: { 1: JSON.stringify(FULL) } });
+  await inspector.openPanel({ delay: 0, store });
+  const root = inspector.getPanel().host.shadowRoot;
+  const view = root.querySelector('textarea').closest('details');
+  const compare = (text) => {
+    root.querySelector('textarea').value = text;
+    view.querySelector('button').click();
+    return view.querySelector('[role=status]');
+  };
+  const [sent, saved] = [calls.length, [...store.values.values()].join()];
+  assert.match(compare('nope').textContent, /Aucun drapeau/);
+  const result = compare(JSON.stringify({ 100001: { page: 9, href: 't9000000' }, 777: { page: 1, href: 't5' } }));
+  assert.match(result.textContent, /2 drapeaux .* 1 en avance .*DT test/);
+  assert.match(result.querySelector('a').href, /post=100001&page=9&p=1#t9000000$/);
+  assert.equal(calls.length, sent);
+  assert.equal([...store.values.values()].join(), saved);
+  inspector.getPanel().close();
+});
+
 test('the page button opens the panel, sends nothing before, and can be hidden', async (t) => {
   const crumb = document.createElement('div');
   crumb.className = 'arbo';

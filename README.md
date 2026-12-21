@@ -21,6 +21,7 @@ La première fois, le script parcourt toute la boîte de MP, puis il retient où
 - **Les clés**, avec les scripts connus pour les écrire, le nombre d'éléments et la dernière écriture.
 - **Les positions de lecture des DT**, avec leur titre, un lien direct et les incohérences.
 - **La liste noire**, triée, avec les doublons.
+- **L'écart avec Multi MP**, qui garde ses drapeaux dans l'extension sans les partager.
 - **Un stockage à l'abandon** : l'âge de chaque clé, et une alerte si les positions DT ne bougent plus.
 - **Le contenu**, en arbre et en texte brut.
 
