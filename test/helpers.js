@@ -6,6 +6,7 @@ const dom = new JSDOM('<!DOCTYPE html><body></body>', { url: 'https://forum.hard
 global.window = dom.window;
 global.document = dom.window.document;
 global.DOMParser = dom.window.DOMParser;
+global.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
 
 const inspector = require('../hfr-mpstorage-inspector.user.js');
 const HASH = inspector.STORAGE_HASH;

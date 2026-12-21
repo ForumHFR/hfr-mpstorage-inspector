@@ -197,3 +197,43 @@ test('a logged-out session shows an error, and Escape closes the panel', async (
   document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
   assert.equal(inspector.getPanel(), null);
 });
+
+test('opens inside the page under the breadcrumb, or over it', async (t) => {
+  const page = document.createElement('div');
+  page.innerHTML = '<div class="arbo"><a href="/">FORUM</a></div><p>suite</p><textarea></textarea>';
+  document.body.append(page);
+  t.after(async () => { page.remove(); await inspector.setDisplay('page', memoryStore()); });
+  const escape = () => document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  forum({ inboxPages: [inbox([])] });
+  const store = memoryStore();
+  await inspector.openPanel({ delay: 0 });
+  assert.equal(page.children[1], inspector.getPanel().host);
+  page.querySelector('textarea').focus();
+  escape(); // writing a reply: stays open
+  assert.ok(inspector.getPanel());
+  inspector.getPanel().focus();
+  escape();
+  assert.equal(inspector.getPanel(), null);
+  assert.equal(page.children.length, 3);
+
+  await inspector.setDisplay('overlay', store);
+  await inspector.start(store);
+  await inspector.openPanel({ delay: 0 });
+  assert.equal(inspector.getPanel().host.parentElement, document.body);
+  inspector.getPanel().close();
+});
+
+test('colours follow the forum and stay readable', () => {
+  const { buildTheme, contrast, parseColor } = inspector;
+  assert.deepEqual(parseColor('rgb(1, 2, 3)'), [1, 2, 3]);
+  for (const text of ['rgba(0, 0, 0, 0)', 'transparent', '', 'rgba(1, 2, 3, 0.5)']) assert.equal(parseColor(text), null);
+  const white = [255, 255, 255];
+  for (const [bg, fg, dark] of [[white, [0, 0, 0], false], [[247, 247, 247], [0, 0, 128], false], [[45, 51, 59], [205, 217, 229], true], [[110, 110, 110], white, true], [[200, 160, 120], [0, 0, 0], false]]) {
+    const theme = buildTheme(bg, fg);
+    assert.equal(theme.dark, dark);
+    assert.deepEqual(theme.colors.bg, bg);
+    for (const name of ['fg', 'dim', 'ok', 'warn', 'bad', 'link']) assert.ok(contrast(theme.colors[name], bg) >= 4.5, name + ' on ' + bg);
+  }
+  assert.deepEqual(buildTheme([120, 120, 120], [128, 128, 128]).colors.bg, white); // unreadable: defaults
+  assert.deepEqual(buildTheme(null, null).colors.bg, white);
+});

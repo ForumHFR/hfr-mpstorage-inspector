@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0 — 2026-12-21
+
+- L'inspecteur s'affiche dans la page, sous le fil d'Ariane. L'affichage par-dessus reste possible, dans le menu de l'extension (#12)
+- Il reprend les couleurs affichées par le forum : thème par défaut, thème personnalisé ou extension sombre comme RedBlack
+
 ## 0.3.1 — 2026-12-21
 
 - Bouton au choix dans la barre du haut du forum, à gauche de « Recherche »

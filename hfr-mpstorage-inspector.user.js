@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.3.1
+// @version      0.4.0
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.4.0 - S'affiche dans la page (ou par-dessus, au choix), avec les couleurs du forum
 //   0.3.1 - Bouton dans la barre du haut, a gauche de Recherche, au choix
 //   0.3.0 - Comparaison des positions DT avec les drapeaux du script Multi MP, bouton en bas de page au choix
 //   0.2.0 - Vues des positions DT et de la liste noire, stockage a l'abandon, bouton sur les pages du forum
@@ -29,7 +30,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.3.1';
+  const VERSION = '0.4.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -806,14 +807,13 @@
 
   const CSS = `
     :host { all: initial; }
-    .panel { --bg:#fff; --fg:#1c1e21; --dim:#62666d; --line:#d9dce1; --soft:#f4f5f7; --ok:#1a7f37; --warn:#9a6700; --bad:#c62828; --link:#0b57d0;
-      position:fixed; inset:4vh max(12px, calc(50vw - 460px)); z-index:2147483647; display:flex; flex-direction:column;
-      background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px; box-shadow:0 12px 48px rgba(0,0,0,.35);
-      font:14px/1.5 system-ui, sans-serif; color-scheme:light dark; }
-    @media (prefers-color-scheme: dark) { .panel { --bg:#1e2024; --fg:#e6e7ea; --dim:#a0a5ad; --line:#3a3e45; --soft:#282b30; --ok:#57c27a; --warn:#e0b040; --bad:#ff7b72; --link:#8ab4f8; } }
+    .panel { display:flex; flex-direction:column; background:var(--bg); color:var(--fg); border:1px solid var(--line); font:14px/1.5 system-ui, sans-serif; text-align:left; }
+    .panel.overlay { position:fixed; inset:4vh max(12px, calc(50vw - 460px)); z-index:2147483647; border-radius:8px; box-shadow:0 12px 48px rgba(0,0,0,.35); }
+    .panel.overlay main { overflow:auto; }
+    .panel.page header { position:sticky; top:0; z-index:1; background:var(--bg); }
     header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
     h1 { font-size:16px; margin:0; flex:1; } h2 { font-size:15px; margin:0 0 4px; } h3 { font-size:14px; margin:14px 0 4px; }
-    main { overflow:auto; padding:12px 16px 20px; } p { margin:4px 0; } ul { margin:4px 0; padding:0; list-style:none; }
+    main { padding:12px 16px 20px; } p { margin:4px 0; } ul { margin:4px 0; padding:0; list-style:none; }
     section { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
     button { font:inherit; color:inherit; background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:3px 10px; cursor:pointer; }
     button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
@@ -1086,6 +1086,81 @@
     return section;
   }
 
+  // ---------------------------------------------------------------------
+  // Colours: those the forum really shows. HFR lets members choose theirs, and extensions darken it,
+  // so the system's dark mode says nothing about the page.
+  // ---------------------------------------------------------------------
+
+  const DEFAULT_COLORS = { bg: [255, 255, 255], fg: [28, 30, 33] };
+  // Each accent on light and on dark backgrounds.
+  const ACCENTS = {
+    ok: [[26, 127, 55], [87, 194, 122]],
+    warn: [[138, 90, 0], [224, 176, 64]],
+    bad: [[183, 28, 28], [255, 143, 134]],
+    link: [[11, 87, 208], [138, 180, 248]],
+  };
+  const MIN_CONTRAST = 4.5;
+
+  /** Opaque colours only: anything else is null. */
+  function parseColor(text) {
+    const parts = /^rgba?\((.+)\)$/.exec(text || '');
+    const numbers = parts ? parts[1].split(/[\s,/]+/).map(Number) : [];
+    const valid = numbers.length >= 3 && numbers.every(Number.isFinite) && (numbers.length === 3 || numbers[3] === 1);
+    return valid ? numbers.slice(0, 3) : null;
+  }
+
+  function luminance(color) {
+    const [r, g, b] = color.map((channel) => {
+      const c = channel / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrast(a, b) {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+    return (high + 0.05) / (low + 0.05);
+  }
+
+  function mix(a, b, share) {
+    return a.map((channel, i) => Math.round(channel + (b[i] - channel) * share));
+  }
+
+  function buildTheme(bg, fg) {
+    if (!bg || !fg || contrast(bg, fg) < MIN_CONTRAST) ({ bg, fg } = DEFAULT_COLORS);
+    const dim = mix(fg, bg, 0.3);
+    const colors = {
+      bg, fg, soft: mix(bg, fg, 0.06), line: mix(bg, fg, 0.2),
+      dim: contrast(dim, bg) >= MIN_CONTRAST ? dim : fg,
+    };
+    for (const [name, pair] of Object.entries(ACCENTS)) {
+      const best = contrast(pair[0], bg) >= contrast(pair[1], bg) ? pair[0] : pair[1];
+      colors[name] = contrast(best, bg) >= MIN_CONTRAST ? best : fg; // a mid-tone background: stay readable
+    }
+    return { dark: luminance(bg) < luminance(fg), colors };
+  }
+
+  function readForumTheme() {
+    const sample = document.querySelector('.cBackCouleurTab1, .messagetable td, .cBackCouleurTab2, .arbo');
+    if (!sample) return buildTheme(null, null);
+    let bg = null;
+    for (let node = sample; node && !bg; node = node.parentElement) bg = parseColor(getComputedStyle(node).backgroundColor);
+    return buildTheme(bg || DEFAULT_COLORS.bg, parseColor(getComputedStyle(sample).color));
+  }
+
+  function applyTheme(box, { dark, colors }) {
+    for (const [name, color] of Object.entries(colors)) box.style.setProperty('--' + name, 'rgb(' + color.join(', ') + ')');
+    box.style.setProperty('color-scheme', dark ? 'dark' : 'light');
+  }
+
+  let display = 'page'; // or 'overlay'
+
+  async function setDisplay(value, store = extensionStore) {
+    display = value;
+    if (panel) panel.close();
+    await store.set('display', value);
+  }
+
   let panel = null;
 
   function openPanel(options = {}) {
@@ -1096,6 +1171,9 @@
     const previousFocus = document.activeElement;
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'open' });
+    const breadcrumb = display === 'page' ? document.querySelector('.arbo') : null;
+    const scrollBefore = window.scrollY;
+    let scrolled = false;
     let controller = null;
 
     const main = h('main', {});
@@ -1104,10 +1182,12 @@
       document.removeEventListener('keydown', onKey, true);
       host.remove();
       panel = null;
-      if (previousFocus && previousFocus.focus) previousFocus.focus();
+      if (scrolled) window.scrollTo(window.scrollX, scrollBefore);
+      if (previousFocus && previousFocus.focus) previousFocus.focus({ preventScroll: true });
     };
     const onKey = (event) => {
-      if (event.key === 'Escape') close();
+      // Inside the page, Escape may be meant for something else, such as a reply being written.
+      if (event.key === 'Escape' && (!breadcrumb || document.activeElement === host)) close();
     };
     const run = async (rescan) => {
       if (controller) controller.abort();
@@ -1132,15 +1212,29 @@
     };
 
     const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(true); } }, 'Reparcourir la boîte');
-    root.append(h('style', {}, CSS), h('div', { class: 'panel', role: 'dialog', 'aria-label': 'MPStorage Inspector' },
+    const box = h('div', { class: 'panel ' + (breadcrumb ? 'page' : 'overlay'), role: breadcrumb ? 'region' : 'dialog', 'aria-label': 'MPStorage Inspector' },
       h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · lecture seule')),
         link(REPOSITORY, 'GitHub'),
         refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
-      main));
-    document.body.append(host);
+      main);
+    applyTheme(box, readForumTheme());
+    root.append(h('style', {}, CSS), box);
+    if (breadcrumb) {
+      // Inline styles, because the panel's own sheet resets its host. HFR floats the breadcrumb: a margin would vanish above.
+      host.style.cssText = 'display:block; clear:both; padding:12px 0;';
+      breadcrumb.after(host);
+    } else document.body.append(host);
     document.addEventListener('keydown', onKey, true);
-    panel = { focus: () => refresh.focus(), ready: null, host, close };
-    refresh.focus();
+    const reveal = () => {
+      const { top } = host.getBoundingClientRect();
+      if (breadcrumb && (top < 0 || top > window.innerHeight * 0.7)) {
+        scrolled = true;
+        host.scrollIntoView({ block: 'start' });
+      }
+      refresh.focus({ preventScroll: true });
+    };
+    panel = { focus: reveal, ready: null, host, close };
+    reveal();
     panel.ready = run(false);
     return panel.ready;
   }
@@ -1218,6 +1312,9 @@
   }
 
   async function start(store = extensionStore) {
+    try {
+      if (await store.get('display') === 'overlay') display = 'overlay';
+    } catch (_) { /* keep the default */ }
     showButton(await readPlace(store));
   }
 
@@ -1229,7 +1326,7 @@
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, parseMultiMp, compareWithMultiMp, start, setPlace, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
     };
     return;
   }
@@ -1242,5 +1339,7 @@
   register('Bouton : dans la barre du haut, à gauche de Recherche', () => setPlace('bar'));
   register('Bouton : en bas de page, discret', () => setPlace('bottom'));
   register('Bouton : masqué', () => setPlace('hidden'));
+  register('Affichage : dans la page', () => setDisplay('page'));
+  register('Affichage : par-dessus la page', () => setDisplay('overlay'));
   start();
 })();
