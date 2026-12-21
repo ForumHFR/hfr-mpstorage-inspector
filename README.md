@@ -8,17 +8,20 @@ Userscript pour [forum.hardware.fr](https://forum.hardware.fr) qui montre ce que
 
 1. Installer [Tampermonkey](https://www.tampermonkey.net/) ou [Violentmonkey](https://violentmonkey.github.io/)
 2. [Cliquer ici pour installer le script](https://github.com/ForumHFR/hfr-mpstorage-inspector/raw/refs/heads/master/hfr-mpstorage-inspector.user.js)
-3. Aller sur le forum, connecté, puis choisir **Inspecter MPStorage** dans le menu de l'extension
+3. Aller sur le forum, connecté, puis cliquer sur **MPStorage** dans le fil d'Ariane, en haut de page
 
-Rien ne se lance tant que vous n'avez pas choisi cette commande.
+Aucune lecture ne se lance tant que vous n'avez pas cliqué. Le menu de l'extension propose aussi **Inspecter MPStorage**, et une commande pour masquer le bouton.
 
-La première fois, le script parcourt toute la boîte de MP, puis il retient où sont les MP de stockage (numéro, page, date), dans le stockage de l'extension et séparément pour chaque compte. Le contenu, lui, n'est jamais conservé : il est relu à chaque ouverture. **Reparcourir la boîte** relance une recherche complète.
+La première fois, le script parcourt toute la boîte de MP, puis il retient où sont les MP de stockage (numéro, page, date) et les titres des DT qui ont une position enregistrée, dans le stockage de l'extension et séparément pour chaque compte. Le stockage lui-même n'est jamais conservé : il est relu à chaque ouverture. **Reparcourir la boîte** relance une recherche complète.
 
 ## Ce qu'il montre
 
 - **Les MP de stockage**, en parcourant toute la boîte. S'il y en a plusieurs, un tableau les compare et indique lequel les scripts et Redface 2 choisiraient.
 - **La santé du document** : JSON valide ou non, taille, et surtout s'il risque d'être remis à zéro. La bibliothèque MPStorage écrase par un document vide tout contenu qu'elle ne sait pas lire.
 - **Les clés**, avec les scripts connus pour les écrire, le nombre d'éléments et la dernière écriture.
+- **Les positions de lecture des DT**, avec leur titre, un lien direct et les incohérences.
+- **La liste noire**, triée, avec les doublons.
+- **Un stockage à l'abandon** : l'âge de chaque clé, et une alerte si les positions DT ne bougent plus.
 - **Le contenu**, en arbre et en texte brut.
 
 ## Partager sans se dévoiler

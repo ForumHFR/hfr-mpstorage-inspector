@@ -179,14 +179,14 @@ test('broken memory or storage falls back to a full scan', async (t) => {
   t.after(() => login(null));
   t.mock.method(console, 'warn', () => {});
   forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: '{}' } });
-  const broken = { get: async () => '{"format":1}', set: async () => { throw new Error('full'); } };
+  const broken = { get: async () => '{"format":2}', set: async () => { throw new Error('full'); } };
   assert.equal((await inspector.inspect({ delay: 0, store: broken })).storages.length, 1);
 });
 
 // ---------------------------------------------------------------- health
 
 test('a healthy document has no warning', () => {
-  const findings = inspector.health(JSON.stringify(FULL), { ok: true, value: FULL });
+  const findings = inspector.health(JSON.stringify(FULL), { ok: true, value: FULL }, T);
   assert.deepEqual(findings.filter((f) => f.level === 'warn' || f.level === 'bad'), []);
   assert.match(messages({ findings }, 'info'), /DTCloud_GM · 26\/01\/2020 01:53/);
 });
@@ -227,6 +227,64 @@ test('inventory names the scripts behind each key', () => {
   const items = inspector.inventory({ ...FULL.data[0], truc: [1], constructor: 1 });
   assert.deepEqual(items.map((i) => [i.key, i.tools.length, i.count]),
     [['mpFlags', 2, 2], ['blacklist', 2, 1], ['truc', 0, 1], ['constructor', 0, null]]);
+});
+
+test('stale reading positions are reported, stale settings are not', () => {
+  const day = 24 * 3600 * 1000;
+  const warnings = (value, now) => messages({ findings: inspector.health(JSON.stringify(value), { ok: true, value }, now) }, 'warn');
+  assert.equal(warnings(FULL, T + 29 * day), '');
+  assert.match(warnings(FULL, T + 130 * day), /positions de lecture .* 26\/01\/2020 .*il y a 4 mois/);
+  assert.equal(warnings(envelope({ blacklist: FULL.data[0].blacklist }), T + 900 * day), '');
+  assert.deepEqual(inspector.inventory(FULL.data[0], T + day).map((i) => i.age), ['il y a 1 jour', 'il y a 1 jour']);
+  assert.equal(inspector.inventory(FULL.data[0], T - day)[0].age, ''); // a clock in the future proves nothing
+});
+
+// ---------------------------------------------------------------- views
+
+const flag = (post, page, message, uri) => ({ post, page, href: 't' + message, p: '1', ...(uri && { uri }) });
+const link = (post, page, message) => `https://forum.hardware.fr/forum2.php?config=hfr.inc&cat=prive&post=${post}&page=${page}&p=1#t${message}`;
+
+test('consistent positions have no problem', () => {
+  const [a, b] = inspector.decodeFlags({ list: [flag(1, 3, 50, link(1, 3, 50)), flag(2, 1, 60)] }, { 1: 'Mon DT' });
+  assert.deepEqual(a, { id: 1, page: 3, message: 50, title: 'Mon DT', problems: [], writer: 'DTCloud' });
+  assert.deepEqual([b.title, b.writer, b.problems], [null, 'HFR4K', []]); // unknown title is not an absence
+});
+
+test('inconsistent positions are explained', () => {
+  const problems = (list, threads) => inspector.decodeFlags({ list }, threads).map((item) => item.problems.join());
+  assert.match(problems([flag(1, 1, 5), flag('1', 2, 6)])[0], /double/);
+  assert.match(problems([flag(1, 1, 5), flag('1', 2, 6)])[1], /texte.*double/);
+  for (const uri of [link(2, 1, 5), link(1, 2, 5), link(1, 1, 6), 'javascript:alert(1)', 'https://example.org/?post=1&page=1#t5']) {
+    assert.match(problems([flag(1, 1, 5, uri)])[0], /mène ailleurs/, uri);
+  }
+  assert.match(problems([flag(1, null, 5)])[0], /page absente/);
+  assert.match(problems([{ page: 1 }])[0], /numéro de MP absent.*message absent/);
+  assert.match(problems([null, 'x'])[1], /illisible/);
+  assert.match(problems([flag(1, 1, 5)], { 1: null })[0], /absent de votre boîte/);
+  assert.equal(inspector.decodeFlags({ list: 'x' }), null);
+  assert.equal(inspector.decodeFlags(null), null);
+});
+
+test('DT titles come from the inbox, are remembered, and absences need a full scan', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const store = memoryStore();
+  const docs = { 1: JSON.stringify(FULL) };
+  const rows = [{ id: 1, subject: HASH }, { id: 100001, subject: 'DT test', to: 'Bob' }];
+  forum({ inboxPages: [inbox(rows)], docs });
+  const first = await inspector.inspect({ delay: 0, store });
+  assert.deepEqual(first.threads, { 100001: 'DT test', 100002: null });
+  assert.deepEqual((await inspector.inspect({ delay: 0, store })).threads, first.threads);
+
+  forum({ inboxPages: [inbox(rows, { pages: [2] }), 503], docs });
+  assert.deepEqual((await inspector.inspect({ delay: 0, store, rescan: true })).threads, { 100001: 'DT test' });
+});
+
+test('blacklist: sorted, duplicates by case, odd entries kept', () => {
+  const items = inspector.decodeBlacklist({ list: [{ username: 'zoe', createDate: T }, { username: 'Bob\u200b' }, 3, { username: 'bob ' }] });
+  assert.deepEqual(items.map((i) => [i.key, i.duplicate]), [['bob', true], ['bob', true], ['zoe', false], [null, false]]);
+  assert.match(items[2].date, /26\/01\/2020/);
+  assert.equal(inspector.decodeBlacklist([]), null);
 });
 
 // ---------------------------------------------------------------- structure export

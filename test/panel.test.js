@@ -49,6 +49,49 @@ test('a remembered scan is dated, and can be run again', async (t) => {
   close();
 });
 
+test('readable views: DT links, blacklist search', async () => {
+  const names = Array.from({ length: 12 }, (_, i) => ({ username: 'pseudo' + i, createDate: 1 }));
+  const { root, close } = await open({
+    inboxPages: [inbox([{ id: 1, subject: HASH }, { id: 100001, subject: 'DT <b>test</b>'.replace(/</g, '&lt;') }])],
+    docs: { 1: JSON.stringify(envelope({ ...FULL.data[0], blacklist: { list: names } })) },
+  });
+  const [flags, blacklist] = root.querySelectorAll('details.view');
+  const links = [...flags.querySelectorAll('a')];
+  assert.deepEqual(links.map((a) => a.textContent), ['MP\u00a0100002', 'DT <b>test</b>']);
+  assert.match(links[1].href, /post=100001&page=3&p=1#t5000123$/);
+  const search = blacklist.querySelector('input');
+  search.value = 'PSEUDO11';
+  search.dispatchEvent(new dom.window.Event('input'));
+  assert.equal([...blacklist.querySelectorAll('tbody tr')].filter((tr) => !tr.hidden).length, 1);
+  assert.equal(root.querySelector('header a').href, 'https://github.com/ForumHFR/hfr-mpstorage-inspector');
+  close();
+});
+
+test('the page button opens the panel, sends nothing before, and can be hidden', async (t) => {
+  const crumb = document.createElement('div');
+  crumb.className = 'arbo';
+  crumb.innerHTML = '<span id="md_arbo_tree_1"><a href="/">FORUM HardWare.fr</a></span><br><h1>Titre</h1>';
+  document.body.append(crumb);
+  t.after(() => crumb.remove());
+  const store = memoryStore();
+  const calls = forum({ inboxPages: [inbox([])] });
+  await inspector.start(store);
+  await inspector.start(store);
+  assert.equal(crumb.querySelectorAll('button').length, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(crumb.querySelector('button').parentElement.id, 'md_arbo_tree_1');
+  crumb.querySelector('button').click();
+  await inspector.getPanel().ready;
+  inspector.getPanel().close();
+  assert.ok(calls.length > 0);
+
+  await inspector.toggleButton(store);
+  await inspector.start(store);
+  assert.equal(crumb.querySelector('button'), null);
+  await inspector.toggleButton(store);
+  assert.ok(crumb.querySelector('button'));
+});
+
 test('safeUrl', () => {
   assert.ok(inspector.safeUrl('https://forum.hardware.fr/forum2.php?cat=prive#t1'));
   for (const url of ['javascript:alert(1)', 'https://forum.hardware.fr/user/nonlu.php?post=1', 'http://forum.hardware.fr/', 'https://forum.hardware.fr.example.org/', 'https://a@forum.hardware.fr/', 'nope']) {

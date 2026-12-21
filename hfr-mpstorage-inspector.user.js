@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.1.1
+// @version      0.2.0
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.2.0 - Vues des positions DT et de la liste noire, stockage a l'abandon, bouton sur les pages du forum
 //   0.1.1 - Retient les MP trouves : la boite n'est plus reparcourue a chaque ouverture
 //   0.1.0 - Premiere version : recherche des MP de stockage, doublons, sante, cles par script, arbre, exports
 // ---
@@ -26,22 +27,27 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.1.1';
+  const VERSION = '0.2.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
+
+  const REPOSITORY = 'https://github.com/ForumHFR/hfr-mpstorage-inspector';
 
   const PAGE_DELAY_MS = 120;
   const REQUEST_TIMEOUT_MS = 15000;
   const MAX_PAGES = 200;
   const MAX_CONSECUTIVE_FAILURES = 3;
 
+  // Reading positions change with use: no write for this long means nothing updates them any more.
+  const STALE_AFTER_DAYS = 30;
+
   // Redface 2: refuses to write above this size, and stops looking after this many inbox pages.
   const REDFACE2_MAX_BYTES = 64 * 1024;
   const REDFACE2_MAX_PAGES = 50;
 
   // Namespaces of the v0.1 entry: who writes them, and the field names of their known schema.
-  // Typed decoders will be added here, one namespace at a time.
+  // Namespaces with a readable view have an entry in VIEWS.
   const HFR4K_ONLY = ['HFR4K'];
   const NAMESPACES = new Map([
     ['mpFlags', { tools: ['DTCloud', 'HFR4K'], label: 'positions de lecture des DT', fields: ['post', 'page', 'p', 'href', 'uri', 'isDT'] }],
@@ -359,13 +365,32 @@
     return (bytes / 1024).toFixed(1).replace('.', ',') + '\u00a0Kio';
   }
 
+  const DAY_MS = 24 * 3600 * 1000;
+
+  /** Whole days since a timestamp, or null when it is missing, unreadable or in the future. */
+  function ageInDays(value, now) {
+    return formatDate(value) && value <= now ? Math.floor((now - value) / DAY_MS) : null;
+  }
+
+  function formatAge(days) {
+    if (days === null) return '';
+    if (days < 1) return 'aujourd\'hui';
+    if (days < 60) return 'il y a ' + plural(days, 'jour');
+    if (days < 730) return 'il y a ' + Math.floor(days / 30.44) + ' mois';
+    return 'il y a ' + Math.floor(days / 365.25) + ' ans';
+  }
+
+  function plural(count, one, many) {
+    return count + ' ' + (count > 1 ? many || one + 's' : one);
+  }
+
   function describeStamp(holder) {
     const source = holder.sourceName === undefined ? 'script non indiqué' : String(holder.sourceName);
     const date = holder.lastUpdate === undefined ? 'sans date' : formatDate(holder.lastUpdate) || 'date illisible';
     return source + ' · ' + date;
   }
 
-  function health(text, parsed) {
+  function health(text, parsed, now = Date.now()) {
     const findings = [];
     const add = (level, message) => findings.push({ level, message });
     const size = utf8Size(text);
@@ -408,10 +433,16 @@
 
     add('info', 'Dernière écriture : ' + describeStamp(value) + '.');
     if (entry) add('info', 'Entrée 0.1 : ' + describeStamp(entry) + '.');
+    const flags = entry && entry.mpFlags;
+    const days = isObject(flags) ? ageInDays(flags.lastUpdate, now) : null;
+    if (days !== null && days >= STALE_AFTER_DAYS) {
+      add('warn', 'Les positions de lecture des DT n\'ont pas été mises à jour depuis le ' + formatDate(flags.lastUpdate)
+        + ' (' + formatAge(days) + '). Si vous lisez encore des DT, plus aucun de vos outils ne les partage ici.');
+    }
     return findings;
   }
 
-  function inventory(entry) {
+  function inventory(entry, now = Date.now()) {
     return namespaceKeys(entry).map((key) => {
       const value = entry[key];
       const known = NAMESPACES.get(key);
@@ -426,8 +457,81 @@
         size: utf8Size(JSON.stringify(value)),
         stamp: isObject(value) && (value.sourceName !== undefined || value.lastUpdate !== undefined)
           ? describeStamp(value) : null,
+        age: isObject(value) ? formatAge(ageInDays(value.lastUpdate, now)) : '',
       };
     });
+  }
+
+  function listOf(value) {
+    return isObject(value) && Array.isArray(value.list) ? value.list : null;
+  }
+
+  function positiveInteger(value) {
+    const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  }
+
+  function flaggedThreads(value) {
+    return (listOf(value) || []).map((flag) => (isObject(flag) ? positiveInteger(flag.post) : null)).filter(Boolean);
+  }
+
+  /** True when the stored link does not lead to the stored position. */
+  function linkDisagrees(uri, id, page, message) {
+    let url;
+    try {
+      url = new URL(uri);
+    } catch (_) {
+      return true;
+    }
+    const differs = (found, expected) => expected !== null && positiveInteger(found) !== expected;
+    return url.origin !== ORIGIN || differs(url.searchParams.get('post'), id)
+      || differs(url.searchParams.get('page') || '1', page) || differs(url.hash.replace(/^#t/, ''), message);
+  }
+
+  /**
+   * DT reading positions. `threads` maps a thread id to its title, or to null when the thread was
+   * not in the inbox; an id that is missing from it is simply unknown.
+   */
+  function decodeFlags(value, threads = {}) {
+    const list = listOf(value);
+    if (!list) return null;
+    const ids = flaggedThreads(value);
+    return list.map((flag) => {
+      const problems = [];
+      if (!isObject(flag)) return { id: null, title: null, page: null, message: null, writer: '', problems: ['entrée illisible'] };
+      const id = positiveInteger(flag.post);
+      const page = positiveInteger(flag.page);
+      const message = typeof flag.href === 'string' ? positiveInteger(flag.href.replace(/^#?t/, '')) : null;
+      const title = id !== null && Object.hasOwn(threads, id) ? threads[id] : undefined;
+      if (id === null) problems.push('numéro de MP absent ou invalide');
+      else if (typeof flag.post === 'string') problems.push('numéro enregistré comme texte, que DTCloud et HFR4K ne retrouvent pas');
+      if (id !== null && ids.filter((other) => other === id).length > 1) problems.push('position en double');
+      if (page === null) problems.push('page absente ou invalide');
+      if (message === null) problems.push('message absent ou invalide');
+      if (typeof flag.uri === 'string' && linkDisagrees(flag.uri, id, page, message)) problems.push('le lien enregistré mène ailleurs');
+      if (title === null) problems.push('absent de votre boîte de MP');
+      return {
+        id, page, message, title: title || null, problems,
+        // DTCloud stores a full link, HFR4K removes it. Other tools may do either.
+        writer: typeof flag.uri === 'string' ? 'DTCloud' : 'HFR4K',
+      };
+    });
+  }
+
+  /** Usernames sorted, with those that only differ by case or invisible characters marked. */
+  function decodeBlacklist(value) {
+    const list = listOf(value);
+    if (!list) return null;
+    const normalize = (name) => name.replace(/\u200b/g, '').trim().toLowerCase();
+    const items = list.map((item) => {
+      const name = isObject(item) && typeof item.username === 'string' ? item.username : null;
+      return { name, key: name === null ? null : normalize(name), date: isObject(item) ? formatDate(item.createDate) : null };
+    });
+    const counts = new Map();
+    for (const { key } of items) counts.set(key, (counts.get(key) || 0) + 1);
+    return items
+      .map((item) => ({ ...item, duplicate: item.key !== null && counts.get(item.key) > 1 }))
+      .sort((a, b) => (a.key === null) - (b.key === null) || String(a.key).localeCompare(String(b.key), 'fr'));
   }
 
   /** Which storage message each client would bind to if it searched the inbox now. */
@@ -536,10 +640,11 @@
   }
 
   // =====================================================================
-  // MEMORY: where the storage messages are, per account. Never what they contain.
+  // MEMORY, per account: where the storage messages are, and the titles of the DTs they point to.
+  // Never the storage itself.
   // =====================================================================
 
-  const MEMORY_FORMAT = 1;
+  const MEMORY_FORMAT = 2;
 
   const extensionStore = {
     async get(key) {
@@ -568,12 +673,12 @@
     }
   }
 
-  async function rememberScan(store, key, scan, savedAt) {
+  async function rememberScan(store, key, scan, threads, savedAt) {
     // Nothing found: search again next time, a script may have created the message meanwhile.
     const found = scan.rows.some((row) => row.subject === STORAGE_HASH);
     const kept = scan.rows.filter(isRelevant);
     try {
-      await store.set(key, JSON.stringify(found ? { format: MEMORY_FORMAT, savedAt, scan: { ...scan, rows: kept } } : null));
+      await store.set(key, JSON.stringify(found ? { format: MEMORY_FORMAT, savedAt, threads, scan: { ...scan, rows: kept } } : null));
     } catch (error) {
       console.warn('[MPStorage Inspector] mémoire non enregistrée', error);
     }
@@ -587,16 +692,22 @@
   // FULL RUN
   // =====================================================================
 
+  /** Titles of the given threads. An absence only counts when the whole inbox was read. */
+  function threadTitles(scan, ids) {
+    const titles = {};
+    for (const id of ids) {
+      const row = scan.rows.find((candidate) => candidate.id === id);
+      if (row) titles[id] = row.subject;
+      else if (scan.complete) titles[id] = null;
+    }
+    return titles;
+  }
+
   async function inspect(options = {}) {
     const store = options.store || extensionStore;
     const memory = options.rescan ? null : await recallScan(store);
-    let scan = memory && memory.scan;
-    if (!scan) {
-      const key = memoryKey();
-      scan = await scanInbox(options);
-      // Same account at both ends of the scan, or the result belongs to nobody in particular.
-      if (key && key === memoryKey()) await rememberScan(store, key, scan, Date.now());
-    }
+    const key = memoryKey();
+    const scan = memory ? memory.scan : await scanInbox(options);
     const storages = [];
     for (const row of scan.rows.filter((candidate) => candidate.subject === STORAGE_HASH)) {
       const storage = { row, blindSpot: libraryBlindSpot(row, scan), ...(await readStorage(row, options)) };
@@ -611,8 +722,15 @@
       }
       storages.push(storage);
     }
+    let threads = memory && memory.threads;
+    if (!threads) {
+      threads = threadTitles(scan, storages.flatMap((storage) => (storage.entry ? flaggedThreads(storage.entry.mpFlags) : [])));
+      // Same account at both ends of the run, or the result belongs to nobody in particular.
+      if (key && key === memoryKey()) await rememberScan(store, key, scan, threads, Date.now());
+    }
     return {
       scan,
+      threads,
       scannedAt: memory ? memory.savedAt : null,
       storages,
       others: scan.rows.filter((row) => row.subject !== STORAGE_HASH && isRelevant(row)),
@@ -637,6 +755,7 @@
     section { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
     button { font:inherit; color:inherit; background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:3px 10px; cursor:pointer; }
     button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
+    details.view { margin:12px 0; } details.view > summary { font-weight:600; } input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; margin:4px 0; }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; } .dim { color:var(--dim); } a { color:var(--link); }
     .ok b { color:var(--ok); } .warn b { color:var(--warn); } .bad b { color:var(--bad); } .info b { color:var(--dim); }
     li.finding { display:flex; gap:8px; } li.finding b { flex:0 0 72px; font-weight:600; }
@@ -666,12 +785,8 @@
     }
   }
 
-  function forumLink(href, label) {
+  function link(href, label) {
     return h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label);
-  }
-
-  function plural(count, one, many) {
-    return count + ' ' + (count > 1 ? many || one + 's' : one);
   }
 
   function renderTree(value, name) {
@@ -679,7 +794,7 @@
     if (value === null || typeof value !== 'object') {
       const href = typeof value === 'string' ? safeUrl(value) : null;
       const date = /^(lastUpdate|createDate)$/.test(name) ? formatDate(value) : null;
-      return h('div', {}, prefix, href ? forumLink(href, value) : JSON.stringify(value),
+      return h('div', {}, prefix, href ? link(href, value) : JSON.stringify(value),
         date ? h('span', { class: 'dim' }, ' (' + date + ')') : null);
     }
     const entries = Object.entries(value);
@@ -696,10 +811,10 @@
 
   function download(name, text, mount) {
     const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    const link = h('a', { href: url, download: name });
-    mount.append(link);
-    link.click();
-    link.remove();
+    const anchor = h('a', { href: url, download: name });
+    mount.append(anchor);
+    anchor.click();
+    anchor.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
@@ -726,7 +841,53 @@
   }
 
   function threadLink(row) {
-    return forumLink(ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + row.id + '&page=1', 'MP\u00a0' + row.id);
+    return link(ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + row.id + '&page=1', 'MP\u00a0' + row.id);
+  }
+
+  function renderFlags(value, threads) {
+    const items = decodeFlags(value, threads);
+    if (!items) return null;
+    const odd = items.filter((item) => item.problems.length).length;
+    return [
+      h('p', {}, plural(items.length, 'position') + (odd ? ', dont ' + odd + ' à vérifier' : '') + '. Les dernières enregistrées sont en général en haut.'),
+      table(['DT', 'Page', 'Écrit par', 'À vérifier'], items.reverse().map((item) => {
+        const href = ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + item.id + '&page=' + (item.page || 1) + '&p=1' + (item.message ? '#t' + item.message : '');
+        return [
+          item.id ? link(href, item.title || 'MP\u00a0' + item.id) : 'inconnu',
+          item.page ? String(item.page) : '', item.writer, item.problems.join(', ')];
+      })),
+      h('p', { class: 'dim' }, '« Écrit par » est déduit de la forme de chaque position : un autre outil peut écrire de la même façon.'),
+    ];
+  }
+
+  function renderBlacklist(value) {
+    const items = decodeBlacklist(value);
+    if (!items) return null;
+    const duplicates = items.filter((item) => item.duplicate).length;
+    const list = table(['Pseudo', 'Ajouté le', 'À vérifier'], items.map((item) => [
+      item.name === null ? 'entrée illisible' : item.name, item.date || '', item.duplicate ? 'en double' : '']));
+    const search = h('input', { type: 'search', placeholder: 'Chercher un pseudo', 'aria-label': 'Chercher un pseudo' });
+    search.addEventListener('input', () => {
+      const wanted = search.value.trim().toLowerCase();
+      list.querySelectorAll('tbody tr').forEach((tr, index) => {
+        tr.hidden = !(items[index].key || '').includes(wanted);
+      });
+    });
+    return [
+      h('p', {}, plural(items.length, 'pseudo') + (duplicates ? ', dont ' + duplicates + ' en double' : '') + '.'),
+      items.length > 10 ? search : null, list];
+  }
+
+  const VIEWS = [
+    { key: 'mpFlags', title: 'Positions de lecture des DT', render: renderFlags, open: true },
+    { key: 'blacklist', title: 'Liste noire', render: renderBlacklist, open: false },
+  ];
+
+  function renderViews(entry, threads) {
+    return VIEWS.filter(({ key }) => Object.hasOwn(entry, key)).map(({ key, title, render, open }) => {
+      const content = render(entry[key], threads) || [h('p', {}, 'Format inattendu : voyez l\'arbre ci-dessous.')];
+      return h('details', open ? { class: 'view', open: '' } : { class: 'view' }, h('summary', {}, title), content);
+    });
   }
 
   function renderSummary(report) {
@@ -784,7 +945,7 @@
         status));
   }
 
-  function renderStorage(storage) {
+  function renderStorage(storage, threads) {
     const { row, text } = storage;
     const section = h('section', {}, h('h2', {}, threadLink(row)),
       h('p', { class: 'dim' }, 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
@@ -802,10 +963,10 @@
     }
     if (storage.entry) {
       section.append(h('h3', {}, 'Clés de l\'entrée 0.1'), storage.inventory.length
-        ? table(['Clé', 'Contenu', 'Scripts connus', 'Éléments', 'Taille', 'Dernière écriture'], storage.inventory.map((item) => [
+        ? table(['Clé', 'Contenu', 'Scripts connus', 'Éléments', 'Taille', 'Dernière écriture', 'Âge'], storage.inventory.map((item) => [
           item.key, item.label || 'inconnu', item.tools.join(', ') || 'inconnus',
-          item.count === null ? '' : String(item.count), formatSize(item.size), item.stamp || '']))
-        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'));
+          item.count === null ? '' : String(item.count), formatSize(item.size), item.stamp || '', item.age]))
+        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'), ...renderViews(storage.entry, threads));
     }
     if (storage.parsed.ok) {
       const tree = renderTree(storage.value);
@@ -863,7 +1024,7 @@
           onProgress: (page, last) => { progress.textContent = 'Lecture de la boîte de MP, page ' + page + (last > page ? ' sur ' + last + ' ou plus' : '') + '…'; },
         });
         if (current.signal.aborted) return;
-        main.replaceChildren(...renderSummary(report), ...report.storages.map(renderStorage));
+        main.replaceChildren(...renderSummary(report), ...report.storages.map((storage) => renderStorage(storage, report.threads)));
       } catch (error) {
         if (current.signal.aborted) return;
         if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
@@ -874,6 +1035,7 @@
     const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(true); } }, 'Reparcourir la boîte');
     root.append(h('style', {}, CSS), h('div', { class: 'panel', role: 'dialog', 'aria-label': 'MPStorage Inspector' },
       h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · lecture seule')),
+        link(REPOSITORY, 'GitHub'),
         refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
       main));
     document.body.append(host);
@@ -885,14 +1047,57 @@
   }
 
   // =====================================================================
-  // START: nothing runs until the user asks for it
+  // BUTTON on the forum's pages, in the breadcrumb: the only spot every page type has
+  // =====================================================================
+
+  const BUTTON_ID = 'mpstorage-inspector-button';
+
+  function addButton() {
+    const breadcrumb = document.querySelector('.arbo');
+    if (!breadcrumb || document.getElementById(BUTTON_ID)) return;
+    const button = h('button', {
+      type: 'button',
+      id: BUTTON_ID,
+      title: 'Inspecter le MPStorage (lecture seule)',
+      style: 'margin-left:10px; padding:0 6px; font:11px/16px sans-serif; cursor:pointer;',
+      onclick: () => openPanel(),
+    }, 'MPStorage');
+    // Next to the forum's name: the breadcrumb goes on over several lines, down to the topic title.
+    const home = breadcrumb.querySelector('a');
+    if (home) home.after(button);
+    else breadcrumb.append(button);
+  }
+
+  async function isButtonHidden(store) {
+    try {
+      return await store.get('button-hidden') === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function toggleButton(store = extensionStore) {
+    const hidden = !await isButtonHidden(store);
+    await store.set('button-hidden', hidden);
+    if (hidden) {
+      const button = document.getElementById(BUTTON_ID);
+      if (button) button.remove();
+    } else addButton();
+  }
+
+  async function start(store = extensionStore) {
+    if (!await isButtonHidden(store)) addButton();
+  }
+
+  // =====================================================================
+  // START: no request is sent until the user asks for it
   // =====================================================================
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, start, toggleButton, openPanel, getPanel: () => panel,
     };
     return;
   }
@@ -901,4 +1106,6 @@
     ? GM_registerMenuCommand
     : (name, run) => GM.registerMenuCommand(name, run);
   register('Inspecter MPStorage', () => openPanel());
+  register('Afficher ou masquer le bouton sur les pages', () => toggleButton());
+  start();
 })();

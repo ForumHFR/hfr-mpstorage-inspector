@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 — 2026-12-21
+
+- Vue des positions de lecture des DT : titre, page, lien direct et script d'origine probable (#1)
+- Positions DT à vérifier : doublons, numéro enregistré comme texte, lien qui mène ailleurs, DT absent de la boîte (#2)
+- Vue de la liste noire : tri, dates, doublons, recherche (#3)
+- Âge de la dernière écriture de chaque clé, et alerte quand les positions DT ne bougent plus depuis 30 jours (#4)
+- Bouton « MPStorage » dans le fil d'Ariane du forum, masquable depuis le menu de l'extension, et lien GitHub dans le panneau (#10)
+- Les titres des DT qui ont une position sont retenus avec l'emplacement des MP
+
 ## 0.1.1 — 2026-12-21
 
 - Les MP trouvés sont retenus, par compte, dans le stockage de l'extension : la boîte n'est plus reparcourue à chaque ouverture, seul le contenu est relu

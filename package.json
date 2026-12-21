@@ -1,6 +1,6 @@
 {
   "name": "hfr-mpstorage-inspector",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Userscript HFR : inspecteur MPStorage en lecture seule",
   "license": "MIT",

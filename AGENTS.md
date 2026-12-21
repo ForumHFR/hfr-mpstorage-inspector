@@ -8,7 +8,7 @@ Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
 - **Ne jamais charger la bibliothèque `MPStorage.user.js`** : elle écrase un document invalide dès qu'elle le lit.
 - **Le contenu du stockage n'est pas fiable** : nœuds texte uniquement, liens vers les sujets du forum seulement (`forum2.php`, `/hfr/`).
 - **L'export de structure ne contient aucune donnée personnelle**, noms de clés compris.
-- **La mémoire locale ne garde que l'emplacement des MP**, par compte (cookie `md_user`), jamais leur contenu.
+- **La mémoire locale ne garde que l'emplacement des MP de stockage et les titres des DT qui ont une position**, par compte (cookie `md_user`), jamais le stockage.
 - **Aucune capture réelle dans le dépôt** : les tests utilisent des données inventées.
 - Code et commits en anglais, interface et documentation en français.
 - À chaque changement de comportement : `@version`, `VERSION`, `package.json`, le changelog de l'en-tête et `CHANGELOG.md`.
@@ -23,3 +23,5 @@ Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
 ## Ajouter un script
 
 La table `NAMESPACES` décrit chaque clé de l'entrée 0.1 : scripts, libellé, champs connus. Un champ absent de la table est masqué dans l'export de structure.
+
+Pour une vue lisible : une fonction pure `decode…`, testée, puis une entrée dans `VIEWS`.
