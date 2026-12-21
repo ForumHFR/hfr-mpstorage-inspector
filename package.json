@@ -1,0 +1,13 @@
+{
+  "name": "hfr-mpstorage-inspector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Userscript HFR : inspecteur MPStorage en lecture seule",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --check hfr-mpstorage-inspector.user.js && node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^29.1.1"
+  }
+}

@@ -1,0 +1,90 @@
+'use strict';
+const { JSDOM } = require('jsdom');
+
+// The userscript reads these globals; the DOM shapes below follow real HFR pages, with made-up data.
+const dom = new JSDOM('<!DOCTYPE html><body></body>', { url: 'https://forum.hardware.fr/' });
+global.window = dom.window;
+global.document = dom.window.document;
+global.DOMParser = dom.window.DOMParser;
+
+const inspector = require('../hfr-mpstorage-inspector.user.js');
+const HASH = inspector.STORAGE_HASH;
+
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&#034;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function row({ id, subject = 'Une conversation', to = 'MultiMP', title = 'Sujet n°' + id, date = '19-06-2026' }) {
+  return `<tr class="sujet ligne_booleen"><td class="sujetCase1"></td>
+    <td class="sujetCase3"><span class="red">[non lu]</span> <a href="/forum2.php?config=hfr.inc&amp;cat=prive&amp;post=${id}&amp;page=1" class="cCatTopic" title="${title}">${subject}</a></td>
+    <td class="sujetCase6"><a class="Tableau">${to}</a></td>
+    <td class="sujetCase9"><a class="Tableau">${date}&nbsp;à&nbsp;13:28<br /><b>quelqu_un</b></a></td></tr>`;
+}
+
+/** pages: numbers shown in the pager besides the current page. */
+function inbox(rows, { pages = [], scrambled = false } = {}) {
+  const links = pages.map((n) => (scrambled
+    ? `<span class="md_cryptlink1F44">${n}</span>`
+    : `<a href="/forum1.php?config=hfr.inc&amp;cat=prive&amp;page=${n}" class="cHeader">${n}</a>`)).join('&nbsp;');
+  return `<table><tr class="cBackHeader fondForum1PagesHaut"><td><div class="left"><b>&nbsp;Page&nbsp;: </b><b>1</b>&nbsp;${links}</div>
+    <div class="pagepresuiv">Page Suivante</div></td></tr>${rows.map(row).join('')}</table>`;
+}
+
+function thread(numreponse) {
+  return `<table class="messagetable"><tr><td class="messCase1"><a name="t${numreponse}"></a></td></tr></table>
+    <form name="hop"><textarea id="content_form" name="content_form"></textarea></form>`;
+}
+
+function editForm(numreponse, text) {
+  return `<form name="hop" action="/bdd.php"><input type="hidden" name="numreponse" value="${numreponse}">
+    <textarea id="content_form" name="content_form">${escapeHtml(text)}</textarea></form>`;
+}
+
+const LOGGED_OUT = '<div class="hop">Désolé, vous ne faites pas partie des membres ayant accès à cette catégorie</div>';
+
+/** Fake forum. inboxPages: HTML, or a number for an HTTP error. docs: { [post]: storage text }. */
+function forum({ inboxPages, docs = {} }) {
+  const calls = [];
+  global.fetch = async (href, init) => {
+    const url = new URL(href);
+    calls.push({ url, init });
+    let body;
+    if (url.pathname === '/forum1.php') {
+      body = inboxPages[Number(url.searchParams.get('page')) - 1];
+      if (body === undefined) body = inbox([], { pages: [1, 10], scrambled: true });
+    } else {
+      const post = url.searchParams.get('post');
+      const numreponse = Number(post) * 10;
+      if (url.pathname === '/forum2.php') body = thread(numreponse);
+      else body = docs[post] === undefined ? LOGGED_OUT : editForm(numreponse, docs[post]);
+    }
+    if (typeof body === 'number') return { ok: false, status: body };
+    return { ok: true, status: 200, text: async () => body };
+  };
+  return calls;
+}
+
+const T = 1580000000000;
+
+function envelope(namespaces = {}, root = {}) {
+  return {
+    data: [{ version: '0.1', sourceName: 'HFRGMTools', lastUpdate: T, ...namespaces }],
+    sourceName: 'DTCloud_GM',
+    lastUpdate: T,
+    ...root,
+  };
+}
+
+const FULL = envelope({
+  mpFlags: {
+    sourceName: 'DTCloud_GM',
+    lastUpdate: T,
+    list: [
+      { uri: 'https://forum.hardware.fr/forum2.php?config=hfr.inc&cat=prive&post=100001&page=3&p=1#t5000123', post: 100001, page: 3, href: 't5000123', p: '1' },
+      { href: 't5000456', post: '100002', page: 2, p: '1' },
+    ],
+  },
+  blacklist: { sourceName: 'ListeNoire_LaMer_GM', lastUpdate: T, list: [{ username: 'exemple_pseudo', createDate: T }] },
+});
+
+module.exports = { inspector, HASH, dom, inbox, forum, envelope, FULL, LOGGED_OUT, editForm, thread, T };

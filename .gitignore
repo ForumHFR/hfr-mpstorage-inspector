@@ -1,0 +1,7 @@
+node_modules/
+*.log
+.DS_Store
+# Never commit live HFR captures or storage exports.
+samples/
+mpstorage-*.json
+.claude/settings.local.json

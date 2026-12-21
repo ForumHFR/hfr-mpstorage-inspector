@@ -1,0 +1,837 @@
+// ==UserScript==
+// @name         [HFR] MPStorage Inspector
+// @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
+// @icon         https://forum.hardware.fr/favicon.ico
+// @version      0.1.0
+// @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
+// @author       xat
+// @match        https://forum.hardware.fr/*
+// @run-at       document-idle
+// @noframes
+// @grant        GM_registerMenuCommand
+// @grant        GM.registerMenuCommand
+// @updateURL    https://github.com/ForumHFR/hfr-mpstorage-inspector/raw/refs/heads/master/hfr-mpstorage-inspector.user.js
+// @downloadURL  https://github.com/ForumHFR/hfr-mpstorage-inspector/raw/refs/heads/master/hfr-mpstorage-inspector.user.js
+// @license      MIT
+// ==/UserScript==
+// --- Changelog ---
+//   0.1.0 - Premiere version : recherche des MP de stockage, doublons, sante, cles par script, arbre, exports
+// ---
+
+(function () {
+  'use strict';
+
+  const VERSION = '0.1.0';
+  const ORIGIN = 'https://forum.hardware.fr';
+  const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
+  const STORAGE_RECIPIENT = 'multimp';
+
+  const PAGE_DELAY_MS = 120;
+  const REQUEST_TIMEOUT_MS = 15000;
+  const MAX_PAGES = 200;
+  const MAX_CONSECUTIVE_FAILURES = 3;
+
+  // Redface 2: refuses to write above this size, and stops looking after this many inbox pages.
+  const REDFACE2_MAX_BYTES = 64 * 1024;
+  const REDFACE2_MAX_PAGES = 50;
+
+  // Namespaces of the v0.1 entry: who writes them, and the field names of their known schema.
+  // Typed decoders will be added here, one namespace at a time.
+  const HFR4K_ONLY = ['HFR4K'];
+  const NAMESPACES = new Map([
+    ['mpFlags', { tools: ['DTCloud', 'HFR4K'], label: 'positions de lecture des DT', fields: ['post', 'page', 'p', 'href', 'uri', 'isDT'] }],
+    ['blacklist', { tools: ['ListeNoire LaMer', 'HFR4K'], label: 'liste noire', fields: ['username', 'createDate'] }],
+    ['bookmarks', { tools: ['ClaudeMarks'], label: 'marque-pages', fields: ['numreponse', 'post', 'cat', 'author', 'label', 'createDate'] }],
+    ['superFavs', {
+      tools: ['SuperFavs', 'HFR4K'],
+      label: 'super-favoris',
+      fields: ['hideableList', 'showHideable', 'onlySF', 'settings', 'compactCats', 'locked',
+        'superFavColor', 'superFavColorHover', 'simpleFavColor', 'simpleFavColorHover'],
+    }],
+    ['hfr4k', { tools: ['SuperFavs', 'HFR4K'], label: 'version de HFR4K', fields: ['lastVersion'] }],
+    ['egoQuote', { tools: HFR4K_ONLY, label: 'réglage', fields: ['color', 'wholePost'] }],
+    ['egoPost', { tools: HFR4K_ONLY, label: 'réglage', fields: ['color'] }],
+    ['lastRead', { tools: HFR4K_ONLY, label: 'réglage', fields: ['color'] }],
+    ['ezzziDrap', { tools: HFR4K_ONLY, label: 'réglage', fields: [] }],
+    ['fastDelete', { tools: HFR4K_ONLY, label: 'réglage', fields: [] }],
+    ['fastValid', { tools: HFR4K_ONLY, label: 'réglage', fields: [] }],
+    ['catMP', { tools: HFR4K_ONLY, label: 'réglage', fields: [] }],
+    ['oemMP', { tools: HFR4K_ONLY, label: 'réglage', fields: ['number'] }],
+  ]);
+  const ENVELOPE_FIELDS = ['data', 'version', 'sourceName', 'lastUpdate'];
+  const COMMON_FIELDS = ['sourceName', 'lastUpdate', 'active', 'list'];
+
+  // =====================================================================
+  // NETWORK: the only way out, GET only, three pages, private messages only
+  // =====================================================================
+
+  const ALLOWED_PATHS = ['forum1.php', 'forum2.php', 'message.php'];
+
+  class HfrError extends Error {}
+
+  async function hfrGet(path, params, signal) {
+    if (!ALLOWED_PATHS.includes(path)) throw new Error('Chemin refusé : ' + path);
+    const url = new URL('/' + path, ORIGIN);
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+    url.searchParams.set('config', 'hfr.inc');
+    url.searchParams.set('cat', 'prive');
+
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; abort(); }, REQUEST_TIMEOUT_MS);
+    if (signal) {
+      if (signal.aborted) abort();
+      signal.addEventListener('abort', abort);
+    }
+    try {
+      const response = await fetch(url.href, {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'error', // never follow HFR to another page or another site
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new HfrError('HFR a répondu ' + response.status);
+      return new DOMParser().parseFromString(await response.text(), 'text/html');
+    } catch (error) {
+      if (signal && signal.aborted) throw error;
+      if (timedOut) throw new HfrError('pas de réponse en ' + REQUEST_TIMEOUT_MS / 1000 + ' s');
+      if (error instanceof HfrError) throw error;
+      throw new HfrError('erreur réseau (' + error.message + ')');
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', abort);
+    }
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function throwIfAborted(signal) {
+    if (signal && signal.aborted) throw new Error('Analyse annulée');
+  }
+
+  // =====================================================================
+  // HFR PAGES
+  // =====================================================================
+
+  function cleanText(node) {
+    return node ? node.textContent.replace(/\s+/g, ' ').trim() : '';
+  }
+
+  /** Returns null when the page is not an inbox page (logged out, maintenance, challenge). */
+  function parseInboxPage(doc, page) {
+    const pager = doc.querySelector('.fondForum1PagesHaut');
+    if (!pager) return null;
+
+    // Page numbers are links, or scrambled spans on some pages: read their text, not their target.
+    const pagerBox = pager.querySelector('.left') || pager;
+    const numbers = (pagerBox.textContent.match(/\d+/g) || []).map(Number);
+
+    const rows = [];
+    doc.querySelectorAll('tr.sujet').forEach((tr) => {
+      const link = tr.querySelector('td.sujetCase3 a.cCatTopic');
+      const id = link && (link.getAttribute('href') || '').match(/[?&]post=(\d+)/);
+      if (!id) return;
+      rows.push({
+        id: Number(id[1]),
+        page,
+        subject: link.textContent.trim(),
+        correspondent: cleanText(tr.querySelector('td.sujetCase6')),
+        date: cleanText(tr.querySelector('td.sujetCase9 a') && tr.querySelector('td.sujetCase9 a').firstChild),
+        // What the original library compares, character for character.
+        libraryMatch: Boolean(link.getAttribute('title')) && link.innerHTML === STORAGE_HASH,
+      });
+    });
+
+    return {
+      rows,
+      lastPage: Math.max(page, ...numbers),
+      // The original library's own page count, computed the way it does.
+      libraryPageMax: pager.getElementsByClassName('cHeader').length + 1,
+    };
+  }
+
+  function parseFirstNumreponse(doc) {
+    const anchor = doc.querySelector('.messagetable .messCase1 a[name^="t"]');
+    const match = anchor && anchor.getAttribute('name').match(/^t(\d+)$/);
+    return match ? Number(match[1]) : null;
+  }
+
+  /** The conversation page also has a (blank) content_form: only trust the edit form of our post. */
+  function parseEditForm(doc, numreponse) {
+    const field = doc.getElementById('content_form') || doc.querySelector('textarea[name="content_form"]');
+    const target = field && field.form && field.form.querySelector('input[name="numreponse"]');
+    return target && Number(target.value) === numreponse ? field.value : null;
+  }
+
+  async function scanInbox({ get = hfrGet, delay = PAGE_DELAY_MS, signal, onProgress = () => {} } = {}) {
+    const rows = [];
+    const seen = new Set();
+    const failed = [];
+    let announced = 1; // highest page number named by a page that has rows
+    let libraryPageMax = 1;
+    let pagesRead = 0;
+    let consecutiveFailures = 0;
+    let stopped = null;
+    let page = 1;
+
+    for (; ; page++) {
+      if (page > MAX_PAGES) { stopped = 'limite de ' + MAX_PAGES + ' pages atteinte'; break; }
+      if (page > 1) await sleep(delay);
+      throwIfAborted(signal);
+      onProgress(page, Math.max(page, announced));
+
+      let parsed = null;
+      let reason = 'page inattendue';
+      try {
+        parsed = parseInboxPage(await get('forum1.php', { page }, signal), page);
+      } catch (error) {
+        throwIfAborted(signal);
+        if (!(error instanceof HfrError)) throw error;
+        reason = error.message;
+      }
+      throwIfAborted(signal);
+
+      if (!parsed) {
+        if (page === 1) {
+          throw new HfrError(reason === 'page inattendue'
+            ? 'HFR ne montre pas la boîte de MP. Êtes-vous connecté ?'
+            : 'Boîte de MP illisible : ' + reason);
+        }
+        failed.push(page);
+        consecutiveFailures++;
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+          stopped = MAX_CONSECUTIVE_FAILURES + ' pages en échec de suite (' + reason + ')';
+          break;
+        }
+        continue;
+      }
+
+      consecutiveFailures = 0;
+      if (page === 1) libraryPageMax = parsed.libraryPageMax;
+      if (!parsed.rows.length) {
+        // Past the end, HFR serves an empty list, whose pager names pages that do not exist.
+        if (page > announced || page === 1) break;
+        failed.push(page);
+        continue;
+      }
+      announced = Math.max(announced, parsed.lastPage);
+      pagesRead++;
+      for (const row of parsed.rows) {
+        if (seen.has(row.id)) continue; // a new message shifted the list during the scan
+        seen.add(row.id);
+        rows.push(row);
+      }
+    }
+    return { rows, failed, pagesRead, libraryPageMax, stopped, complete: !failed.length && !stopped };
+  }
+
+  async function readStorage(row, { get = hfrGet, delay = PAGE_DELAY_MS, signal } = {}) {
+    try {
+      await sleep(delay);
+      const thread = await get('forum2.php', { post: row.id, page: 1, p: 1 }, signal);
+      const numreponse = parseFirstNumreponse(thread);
+      if (!numreponse) return { error: 'Premier message introuvable.' };
+      await sleep(delay);
+      const form = await get('message.php', {
+        post: row.id, numreponse, page: 1, p: 1, subcat: 0, sondage: 0, owntopic: 0,
+      }, signal);
+      const text = parseEditForm(form, numreponse);
+      if (text === null) {
+        return { error: 'HFR ne propose pas d\'éditer ce message : il a un autre auteur, ou la session a expiré.' };
+      }
+      return { text };
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!(error instanceof HfrError)) throw error;
+      return { error: 'Lecture impossible : ' + error.message + '.' };
+    }
+  }
+
+  // =====================================================================
+  // ANALYSIS (pure functions)
+  // =====================================================================
+
+  function isObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function typeOf(value) {
+    if (value === null) return 'null';
+    return Array.isArray(value) ? 'array' : typeof value;
+  }
+
+  function utf8Size(text) {
+    return new TextEncoder().encode(text).length;
+  }
+
+  /** True when the text stops inside a string or before its last closing bracket. */
+  function endsEarly(text) {
+    let depth = 0;
+    let inString = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (inString) {
+        if (c === '\\') i++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === '{' || c === '[') depth++;
+      else if (c === '}' || c === ']') depth--;
+    }
+    return inString || depth > 0;
+  }
+
+  /** Error offset from the engine's message: Chrome gives a position, Firefox a line and a column. */
+  function errorOffset(text, message) {
+    const position = message.match(/position (\d+)/);
+    if (position) return Number(position[1]);
+    const lineColumn = message.match(/line (\d+) column (\d+)/);
+    if (!lineColumn) return null;
+    const before = text.split('\n').slice(0, Number(lineColumn[1]) - 1);
+    return before.reduce((sum, line) => sum + line.length + 1, 0) + Number(lineColumn[2]) - 1;
+  }
+
+  function parseEnvelope(text) {
+    try {
+      return { ok: true, value: JSON.parse(text) };
+    } catch (error) {
+      const blank = !text.trim();
+      // An unescaped quote also leaves the text unbalanced: the engine must have failed at the end.
+      const position = errorOffset(text, error.message);
+      const failedAtEnd = /unterminated|end of (data|JSON)|unexpected end/i.test(error.message)
+        || position === null || position >= text.trimEnd().length;
+      const truncated = !blank && failedAtEnd && endsEarly(text);
+      const offset = truncated ? text.length : position;
+      return {
+        ok: false,
+        blank,
+        truncated,
+        message: error.message,
+        excerpt: blank || offset === null ? null : text.slice(Math.max(0, offset - 40), offset + 40),
+      };
+    }
+  }
+
+  /** The original library's validity test. When it fails, the library overwrites the document. */
+  function libraryAccepts(value) {
+    return Boolean(value && value.lastUpdate && value.data);
+  }
+
+  function v01Entry(value) {
+    if (!isObject(value) || !Array.isArray(value.data)) return null;
+    return value.data.find((entry) => isObject(entry) && entry.version === '0.1') || null;
+  }
+
+  function namespaceKeys(entry) {
+    return Object.keys(entry).filter((key) => !ENVELOPE_FIELDS.includes(key));
+  }
+
+  /** 'new' (created, never used), 'reset' (wiped by the library), 'used' or 'unknown'. */
+  function signature(value) {
+    const entry = v01Entry(value);
+    if (!entry) return 'unknown';
+    if (namespaceKeys(entry).length) return 'used';
+    if (entry.sourceName === 'HFRGMTools') {
+      if (value.sourceName === 'HFRGMTools') return 'new';
+      if (value.sourceName === undefined) return 'reset';
+    }
+    return 'unknown';
+  }
+
+  function formatDate(value) {
+    const date = typeof value === 'number' ? new Date(value) : null;
+    if (!date || Number.isNaN(date.getTime())) return null;
+    return new Intl.DateTimeFormat('fr-FR', {
+      dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Paris',
+    }).format(date);
+  }
+
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + '\u00a0o';
+    return (bytes / 1024).toFixed(1).replace('.', ',') + '\u00a0Kio';
+  }
+
+  function describeStamp(holder) {
+    const source = holder.sourceName === undefined ? 'script non indiqué' : String(holder.sourceName);
+    const date = holder.lastUpdate === undefined ? 'sans date' : formatDate(holder.lastUpdate) || 'date illisible';
+    return source + ' · ' + date;
+  }
+
+  function health(text, parsed) {
+    const findings = [];
+    const add = (level, message) => findings.push({ level, message });
+    const size = utf8Size(text);
+
+    if (parsed.ok) add('ok', 'JSON valide.');
+    else if (parsed.blank) add('bad', 'Le document est vide.');
+    else if (parsed.truncated) add('bad', 'JSON coupé avant la fin : troncature probable (' + parsed.message + ').');
+    else add('bad', 'JSON invalide : ' + parsed.message + '.');
+
+    if (size > REDFACE2_MAX_BYTES) {
+      add('warn', 'Taille : ' + formatSize(size) + '. Au-delà de 64 Kio, Redface 2 refuse d\'écrire.');
+    } else {
+      add('ok', 'Taille : ' + formatSize(size) + ' (Redface 2 refuse d\'écrire au-delà de 64 Kio ; la limite de HFR est inconnue).');
+    }
+
+    const value = parsed.ok ? parsed.value : null;
+    if (!libraryAccepts(value)) {
+      add('bad', 'Remise à zéro imminente : la bibliothèque MPStorage refuse ce document, et le prochain script qui le lit l\'écrasera par un document vide. Sauvegardez le texte brut.');
+      if (!parsed.ok) return findings;
+    } else {
+      add('ok', 'Accepté par la bibliothèque MPStorage : pas de remise à zéro.');
+    }
+
+    if (!isObject(value) || !Array.isArray(value.data)) {
+      add('bad', '« data » n\'est pas une liste : les scripts planteront.');
+      return findings;
+    }
+    const versions = value.data.map((entry) => (isObject(entry) && entry.version !== undefined ? String(entry.version) : 'sans version'));
+    const entry = v01Entry(value);
+    if (!entry) add('bad', 'Aucune entrée 0.1 : les scripts planteront.');
+    if (versions.filter((version) => version === '0.1').length > 1) {
+      add('warn', 'Plusieurs entrées 0.1 : les scripts ne lisent que la première.');
+    }
+    const others = [...new Set(versions.filter((version) => version !== '0.1'))];
+    if (others.length) add('info', 'Autres entrées dans « data » : ' + others.join(', ') + '.');
+
+    const state = signature(value);
+    if (state === 'new') add('info', 'Document neuf : créé par la bibliothèque, jamais utilisé par un script.');
+    if (state === 'reset') add('warn', 'Ce document a été remis à zéro par la bibliothèque, et rien n\'y a été écrit depuis.');
+
+    add('info', 'Dernière écriture : ' + describeStamp(value) + '.');
+    if (entry) add('info', 'Entrée 0.1 : ' + describeStamp(entry) + '.');
+    return findings;
+  }
+
+  function inventory(entry) {
+    return namespaceKeys(entry).map((key) => {
+      const value = entry[key];
+      const known = NAMESPACES.get(key);
+      const list = Array.isArray(value) ? value : isObject(value) && Array.isArray(value.list) ? value.list : null;
+      return {
+        key,
+        value,
+        tools: known ? known.tools : [],
+        label: known ? known.label : null,
+        type: typeOf(value),
+        count: list ? list.length : null,
+        size: utf8Size(JSON.stringify(value)),
+        stamp: isObject(value) && (value.sourceName !== undefined || value.lastUpdate !== undefined)
+          ? describeStamp(value) : null,
+      };
+    });
+  }
+
+  /** Which storage message each client would bind to if it searched the inbox now. */
+  function predictPicks(scan) {
+    const visible = scan.rows.filter((row) => row.libraryMatch && row.page <= scan.libraryPageMax);
+    // The library stops at the first page with a match, and keeps the last match of that page.
+    const library = visible.filter((row) => row.page === visible[0].page).pop() || null;
+    const redface2 = scan.rows.find((row) => row.subject === STORAGE_HASH && row.page <= REDFACE2_MAX_PAGES) || null;
+    return { library, redface2 };
+  }
+
+  function libraryBlindSpot(row, scan) {
+    if (!row.libraryMatch) return 'le titre n\'est pas exactement celui qu\'elle cherche';
+    if (row.page > scan.libraryPageMax) {
+      return 'il est en page ' + row.page + ' et elle s\'arrête à la page ' + scan.libraryPageMax;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------
+  // Structure export: types, counts and sizes, but no user data.
+  // A key name can be data too (an object indexed by username), so unknown names are masked.
+  // ---------------------------------------------------------------------
+
+  const MASKED_KEY = '<clé>';
+
+  function shapeMany(values, allowed) {
+    const groups = new Map();
+    for (const value of values) {
+      const type = typeOf(value);
+      if (!groups.has(type)) groups.set(type, []);
+      groups.get(type).push(value);
+    }
+    const shapes = [...groups].map(([type, group]) => {
+      if (type === 'string') return { type, maxLength: Math.max(...group.map((s) => s.length)) };
+      if (type === 'array') {
+        const items = group.flat(1);
+        const shape = { type, count: items.length };
+        if (items.length) shape.items = shapeMany(items, allowed);
+        return shape;
+      }
+      if (type === 'object') return shapeObjects(group, allowed);
+      return { type };
+    });
+    return shapes.length === 1 ? shapes[0] : { type: 'mixed', variants: shapes };
+  }
+
+  function shapeObjects(objects, allowed) {
+    const fields = new Map();
+    for (const object of objects) {
+      for (const [key, value] of Object.entries(object)) {
+        const name = allowed.includes(key) ? key : MASKED_KEY;
+        if (!fields.has(name)) fields.set(name, []);
+        fields.get(name).push(value);
+      }
+    }
+    const keys = {};
+    for (const [name, values] of fields) {
+      keys[name] = shapeMany(values, allowed);
+      if (objects.length > 1 || name === MASKED_KEY) keys[name].seen = values.length;
+    }
+    return { type: 'object', keys };
+  }
+
+  function safeName(value) {
+    return /^[A-Za-z0-9_.-]{1,40}$/.test(String(value)) ? String(value) : '<autre>';
+  }
+
+  function withStamp(shape, holder) {
+    for (const field of ['version', 'sourceName']) {
+      if (Object.hasOwn(holder, field) && shape.keys[field]) shape.keys[field].value = safeName(holder[field]);
+    }
+    return shape;
+  }
+
+  function shapeEntry(entry) {
+    if (!isObject(entry)) return shapeMany([entry], []);
+    const envelope = {};
+    const namespaces = [];
+    for (const [key, value] of Object.entries(entry)) {
+      if (ENVELOPE_FIELDS.includes(key)) {
+        envelope[key] = value;
+        continue;
+      }
+      const known = NAMESPACES.get(key);
+      const shape = shapeMany([value], known ? COMMON_FIELDS.concat(known.fields) : COMMON_FIELDS);
+      namespaces.push({
+        name: /^[A-Za-z][A-Za-z0-9_-]{0,40}$/.test(key) ? key : MASKED_KEY,
+        size: utf8Size(JSON.stringify(value)),
+        shape: isObject(value) ? withStamp(shape, value) : shape,
+      });
+    }
+    return { envelope: withStamp(shapeObjects([envelope], ENVELOPE_FIELDS), envelope), namespaces };
+  }
+
+  function shapeOf(value, today = new Date()) {
+    const report = { inspector: VERSION, date: today.toISOString().slice(0, 10), size: utf8Size(JSON.stringify(value)) };
+    if (!isObject(value) || !Array.isArray(value.data)) {
+      report.shape = shapeMany([value], ENVELOPE_FIELDS);
+      return report;
+    }
+    const root = Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'data'));
+    report.envelope = withStamp(shapeObjects([root], ENVELOPE_FIELDS), root);
+    report.data = value.data.map(shapeEntry);
+    return report;
+  }
+
+  // =====================================================================
+  // FULL RUN
+  // =====================================================================
+
+  async function inspect(options = {}) {
+    const scan = await scanInbox(options);
+    const storages = [];
+    for (const row of scan.rows.filter((candidate) => candidate.subject === STORAGE_HASH)) {
+      const storage = { row, blindSpot: libraryBlindSpot(row, scan), ...(await readStorage(row, options)) };
+      throwIfAborted(options.signal);
+      if (storage.text !== undefined) {
+        storage.parsed = parseEnvelope(storage.text);
+        storage.findings = health(storage.text, storage.parsed);
+        storage.value = storage.parsed.ok ? storage.parsed.value : undefined;
+        storage.entry = v01Entry(storage.value);
+        storage.inventory = storage.entry ? inventory(storage.entry) : [];
+        storage.signature = signature(storage.value);
+      }
+      storages.push(storage);
+    }
+    return {
+      scan,
+      storages,
+      others: scan.rows.filter((row) => row.subject !== STORAGE_HASH && row.correspondent.toLowerCase() === STORAGE_RECIPIENT),
+      picks: predictPicks(scan),
+    };
+  }
+
+  // =====================================================================
+  // PANEL. Storage content is third-party data: it only ever becomes text nodes.
+  // =====================================================================
+
+  const CSS = `
+    :host { all: initial; }
+    .panel { --bg:#fff; --fg:#1c1e21; --dim:#62666d; --line:#d9dce1; --soft:#f4f5f7; --ok:#1a7f37; --warn:#9a6700; --bad:#c62828; --link:#0b57d0;
+      position:fixed; inset:4vh max(12px, calc(50vw - 460px)); z-index:2147483647; display:flex; flex-direction:column;
+      background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:8px; box-shadow:0 12px 48px rgba(0,0,0,.35);
+      font:14px/1.5 system-ui, sans-serif; color-scheme:light dark; }
+    @media (prefers-color-scheme: dark) { .panel { --bg:#1e2024; --fg:#e6e7ea; --dim:#a0a5ad; --line:#3a3e45; --soft:#282b30; --ok:#57c27a; --warn:#e0b040; --bad:#ff7b72; --link:#8ab4f8; } }
+    header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+    h1 { font-size:16px; margin:0; flex:1; } h2 { font-size:15px; margin:0 0 4px; } h3 { font-size:14px; margin:14px 0 4px; }
+    main { overflow:auto; padding:12px 16px 20px; } p { margin:4px 0; } ul { margin:4px 0; padding:0; list-style:none; }
+    section { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
+    button { font:inherit; color:inherit; background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:3px 10px; cursor:pointer; }
+    button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
+    .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; } .dim { color:var(--dim); } a { color:var(--link); }
+    .ok b { color:var(--ok); } .warn b { color:var(--warn); } .bad b { color:var(--bad); } .info b { color:var(--dim); }
+    li.finding { display:flex; gap:8px; } li.finding b { flex:0 0 72px; font-weight:600; }
+    .scroll { overflow-x:auto; } table { border-collapse:collapse; } th, td { text-align:left; padding:3px 12px 3px 0; border-bottom:1px solid var(--line); vertical-align:top; } th { font-weight:600; }
+    pre, .tree { font:12px/1.5 ui-monospace, monospace; } pre { background:var(--soft); padding:8px; margin:6px 0; max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .tree { overflow-wrap:anywhere; } .tree .children { padding-left:16px; border-left:1px solid var(--line); margin-left:4px; } summary { cursor:pointer; }
+  `;
+
+  function h(tag, props, ...children) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(props || {})) {
+      if (name === 'onclick') node.addEventListener('click', value);
+      else node.setAttribute(name, value);
+    }
+    node.append(...children.flat().filter((child) => child !== null && child !== undefined));
+    return node;
+  }
+
+  /** Only links to forum topics are clickable: on HFR, other plain links can change something. */
+  function safeUrl(text) {
+    try {
+      const url = new URL(text);
+      const isTopic = url.pathname === '/forum2.php' || url.pathname.startsWith('/hfr/');
+      return url.origin === ORIGIN && !url.username && isTopic ? url.href : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function forumLink(href, label) {
+    return h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label);
+  }
+
+  function plural(count, one, many) {
+    return count + ' ' + (count > 1 ? many || one + 's' : one);
+  }
+
+  function renderTree(value, name) {
+    const prefix = name === undefined ? '' : name + ' : ';
+    if (value === null || typeof value !== 'object') {
+      const href = typeof value === 'string' ? safeUrl(value) : null;
+      const date = /^(lastUpdate|createDate)$/.test(name) ? formatDate(value) : null;
+      return h('div', {}, prefix, href ? forumLink(href, value) : JSON.stringify(value),
+        date ? h('span', { class: 'dim' }, ' (' + date + ')') : null);
+    }
+    const entries = Object.entries(value);
+    const what = Array.isArray(value) ? 'liste, ' + plural(entries.length, 'élément') : 'objet, ' + plural(entries.length, 'clé');
+    if (!entries.length) return h('div', {}, prefix, h('span', { class: 'dim' }, what));
+    const details = h('details', {}, h('summary', {}, prefix,
+      h('span', { class: 'dim' }, what + ', ' + formatSize(utf8Size(JSON.stringify(value))))));
+    details.addEventListener('toggle', () => {
+      if (!details.open || details.childElementCount > 1) return;
+      details.append(h('div', { class: 'children' }, entries.map(([key, child]) => renderTree(child, key))));
+    });
+    return details;
+  }
+
+  function download(name, text, mount) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const link = h('a', { href: url, download: name });
+    mount.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  async function copy(text, status) {
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = 'Copié.';
+    } catch (_) {
+      status.textContent = 'Le navigateur a refusé la copie. Sélectionnez le texte à la main, ou téléchargez-le.';
+    }
+  }
+
+  const LEVELS = { ok: 'OK', info: 'Info', warn: 'Attention', bad: 'Grave' };
+  const SIGNATURES = { new: 'neuf, jamais utilisé', reset: 'remis à zéro', used: 'utilisé', unknown: 'indéterminé' };
+
+  function finding(level, message) {
+    return h('li', { class: 'finding ' + level }, h('b', {}, LEVELS[level]), h('span', {}, message));
+  }
+
+  function table(headers, rows) {
+    return h('div', { class: 'scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, headers.map((label) => h('th', {}, label)))),
+      h('tbody', {}, rows.map((cells) => h('tr', {}, cells.map((cell) => h('td', {}, cell)))))));
+  }
+
+  function threadLink(row) {
+    return forumLink(ORIGIN + '/forum2.php?config=hfr.inc&cat=prive&post=' + row.id + '&page=1', 'MP\u00a0' + row.id);
+  }
+
+  function renderSummary(report) {
+    const { scan, storages, others, picks } = report;
+    const nodes = [h('p', {}, plural(scan.pagesRead, 'page') + ' de MP ' + (scan.pagesRead > 1 ? 'lues' : 'lue') + ' · '
+      + plural(storages.length, 'MP de stockage', 'MP de stockage') + '.')];
+    const list = [];
+    if (!scan.complete) {
+      const missing = scan.failed.length ? ' Pages non lues : ' + scan.failed.join(', ') + '.' : '';
+      list.push(finding('warn', 'Parcours incomplet' + (scan.stopped ? ', ' + scan.stopped : '') + '.' + missing + ' Un MP de stockage peut s\'y trouver.'));
+    }
+    if (!storages.length && scan.complete) list.push(finding('info', 'Aucun MP de stockage : aucun script MPStorage n\'a servi sur ce compte, ou le MP a été supprimé.'));
+    if (storages.length > 1) list.push(finding('warn', 'Le stockage est en double. Chaque script garde en mémoire le MP qu\'il a trouvé la première fois : deux scripts peuvent donc écrire dans deux MP différents.'));
+    if (storages.length && !picks.library) list.push(finding('bad', 'La bibliothèque MPStorage ne trouverait aucun MP de stockage : un script nouvellement installé en créerait un autre.'));
+    if (picks.library && picks.redface2 && picks.library.id !== picks.redface2.id) {
+      list.push(finding('warn', 'Les scripts et Redface 2 ne choisiraient pas le même MP.'));
+    }
+    if (list.length) nodes.push(h('ul', {}, list));
+
+    if (storages.length > 1) {
+      nodes.push(h('h3', {}, 'Comparaison des doublons'), table(
+        ['MP', 'Page', 'Dernier message', 'État', 'Taille', 'Dernière écriture', 'Clés', 'Choisi par'],
+        storages.map(({ row, text, value, signature: state, inventory: keys }) => [
+          threadLink(row), String(row.page), row.date,
+          text === undefined ? 'illisible' : SIGNATURES[state],
+          text === undefined ? '' : formatSize(utf8Size(text)),
+          isObject(value) ? describeStamp(value) : '',
+          keys ? keys.map((item) => item.key).join(', ') || 'aucune' : '',
+          [picks.library && picks.library.id === row.id ? 'scripts' : null,
+            picks.redface2 && picks.redface2.id === row.id ? 'Redface 2' : null].filter(Boolean).join(', '),
+        ])),
+      h('p', { class: 'dim' }, '« Choisi par » : le MP que chacun prendrait en cherchant maintenant. Le MP déjà gardé en mémoire par un script n\'est pas visible d\'ici.'));
+    }
+    if (others.length) {
+      nodes.push(h('h3', {}, 'Autres MP échangés avec MultiMP'),
+        h('ul', {}, others.map((row) => h('li', {}, threadLink(row), ' · ' + row.subject + ' · ' + row.date))));
+    }
+    return nodes;
+  }
+
+  function renderStructure(storage, mount) {
+    const text = JSON.stringify(shapeOf(storage.value), null, 2);
+    const status = h('span', { class: 'dim', role: 'status' });
+    mount.replaceChildren(
+      h('h3', {}, 'Structure seule'),
+      h('p', {}, 'Types, nombres et tailles, sans vos données. Les noms de clés inconnus sont masqués, sauf ceux de premier niveau, qui identifient les scripts. Relisez avant de partager.'),
+      h('pre', { tabindex: '0' }, text),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', onclick: () => copy(text, status) }, 'Copier la structure'),
+        h('button', { type: 'button', onclick: () => download('mpstorage-structure.json', text, mount) }, 'Télécharger la structure'),
+        status));
+  }
+
+  function renderStorage(storage) {
+    const { row, text } = storage;
+    const section = h('section', {}, h('h2', {}, threadLink(row)),
+      h('p', { class: 'dim' }, 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
+    const findings = (storage.findings || []).map((item) => finding(item.level, item.message));
+    if (storage.error) findings.push(finding('bad', storage.error));
+    if (storage.blindSpot) findings.push(finding('warn', 'Invisible pour la bibliothèque MPStorage : ' + storage.blindSpot + '.'));
+    if (row.correspondent.toLowerCase() !== STORAGE_RECIPIENT) {
+      findings.push(finding('warn', 'Le correspondant n\'est pas MultiMP : ce MP n\'a pas été créé par la bibliothèque.'));
+    }
+    section.append(h('h3', {}, 'Santé'), h('ul', {}, findings));
+    if (text === undefined) return section;
+
+    if (storage.parsed.excerpt) {
+      section.append(h('p', {}, 'Le texte autour de l\'erreur :'), h('pre', {}, storage.parsed.excerpt));
+    }
+    if (storage.entry) {
+      section.append(h('h3', {}, 'Clés de l\'entrée 0.1'), storage.inventory.length
+        ? table(['Clé', 'Contenu', 'Scripts connus', 'Éléments', 'Taille', 'Dernière écriture'], storage.inventory.map((item) => [
+          item.key, item.label || 'inconnu', item.tools.join(', ') || 'inconnus',
+          item.count === null ? '' : String(item.count), formatSize(item.size), item.stamp || '']))
+        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'));
+    }
+    if (storage.parsed.ok) {
+      const tree = renderTree(storage.value);
+      if (tree.tagName === 'DETAILS') tree.open = true;
+      section.append(h('h3', {}, 'Contenu'), h('div', { class: 'tree' }, tree));
+    }
+    const status = h('span', { class: 'dim', role: 'status' });
+    const structure = h('div');
+    const day = new Date().toISOString().slice(0, 10);
+    section.append(
+      h('details', {}, h('summary', {}, 'Texte brut'), h('pre', { tabindex: '0' }, text)),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', onclick: () => copy(text, status) }, 'Copier le texte brut'),
+        h('button', { type: 'button', onclick: () => download('mpstorage-' + row.id + '-' + day + '.json', text, section) }, 'Télécharger le texte brut'),
+        storage.parsed.ok ? h('button', { type: 'button', onclick: () => renderStructure(storage, structure) }, 'Voir la structure à partager') : null,
+        status),
+      h('p', { class: 'dim' }, 'Le texte brut contient des données personnelles (pseudos, MP, sujets) : ne le publiez pas.'),
+      structure);
+    return section;
+  }
+
+  let panel = null;
+
+  function openPanel(options = {}) {
+    if (panel) {
+      panel.focus();
+      return panel.ready;
+    }
+    const previousFocus = document.activeElement;
+    const host = document.createElement('div');
+    const root = host.attachShadow({ mode: 'open' });
+    let controller = null;
+
+    const main = h('main', {});
+    const close = () => {
+      controller.abort();
+      document.removeEventListener('keydown', onKey, true);
+      host.remove();
+      panel = null;
+      if (previousFocus && previousFocus.focus) previousFocus.focus();
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') close();
+    };
+    const run = async () => {
+      if (controller) controller.abort();
+      const current = controller = new AbortController();
+      const progress = h('p', { role: 'status' }, 'Lecture de la boîte de MP…');
+      main.replaceChildren(progress);
+      try {
+        const report = await inspect({
+          ...options,
+          signal: current.signal,
+          onProgress: (page, last) => { progress.textContent = 'Lecture de la boîte de MP, page ' + page + (last > page ? ' sur ' + last + ' ou plus' : '') + '…'; },
+        });
+        if (current.signal.aborted) return;
+        main.replaceChildren(...renderSummary(report), ...report.storages.map(renderStorage));
+      } catch (error) {
+        if (current.signal.aborted) return;
+        if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
+        main.replaceChildren(h('ul', {}, finding('bad', error.message)));
+      }
+    };
+
+    const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(); } }, 'Relancer');
+    root.append(h('style', {}, CSS), h('div', { class: 'panel', role: 'dialog', 'aria-label': 'MPStorage Inspector' },
+      h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · lecture seule')),
+        refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
+      main));
+    document.body.append(host);
+    document.addEventListener('keydown', onKey, true);
+    panel = { focus: () => refresh.focus(), ready: null, host, close };
+    refresh.focus();
+    panel.ready = run();
+    return panel.ready;
+  }
+
+  // =====================================================================
+  // START: nothing runs until the user asks for it
+  // =====================================================================
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
+      parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
+      openPanel, getPanel: () => panel,
+    };
+    return;
+  }
+
+  const register = typeof GM_registerMenuCommand !== 'undefined'
+    ? GM_registerMenuCommand
+    : (name, run) => GM.registerMenuCommand(name, run);
+  register('Inspecter MPStorage', () => openPanel());
+})();

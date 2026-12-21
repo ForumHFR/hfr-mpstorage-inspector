@@ -1,0 +1,24 @@
+# HFR MPStorage Inspector
+
+Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
+
+## Règles
+
+- **Lecture seule.** `hfrGet` est la seule sortie réseau : GET, sur `forum1.php`, `forum2.php` et `message.php`, avec `cat=prive`. Un test le vérifie.
+- **Ne jamais charger la bibliothèque `MPStorage.user.js`** : elle écrase un document invalide dès qu'elle le lit.
+- **Le contenu du stockage n'est pas fiable** : nœuds texte uniquement, liens vers les sujets du forum seulement (`forum2.php`, `/hfr/`).
+- **L'export de structure ne contient aucune donnée personnelle**, noms de clés compris.
+- **Aucune capture réelle dans le dépôt** : les tests utilisent des données inventées.
+- Code et commits en anglais, interface et documentation en français.
+- À chaque changement de comportement : `@version`, `VERSION`, `package.json`, le changelog de l'en-tête et `CHANGELOG.md`.
+
+## Pièges de HFR
+
+- Au-delà de la dernière page, la boîte est vide et son pager nomme des pages qui n'existent pas.
+- Les numéros du pager sont tantôt des liens `a.cHeader`, tantôt des `span` cryptés. La bibliothèque d'origine ne compte que les `.cHeader`.
+- Déconnecté, HFR répond 200 avec un message d'erreur.
+- La page d'un MP contient aussi un `#content_form`, vide : seul celui de `message.php` porte le document.
+
+## Ajouter un script
+
+La table `NAMESPACES` décrit chaque clé de l'entrée 0.1 : scripts, libellé, champs connus. Un champ absent de la table est masqué dans l'export de structure.

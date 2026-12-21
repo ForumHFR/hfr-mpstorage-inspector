@@ -1,0 +1,246 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { inspector, HASH, inbox, forum, envelope, FULL, LOGGED_OUT, T } = require('./helpers');
+
+const run = () => inspector.inspect({ delay: 0 });
+const messages = (storage, level) => storage.findings.filter((f) => f.level === level).map((f) => f.message).join('\n');
+const healthOf = (text) => ({ findings: inspector.health(text, inspector.parseEnvelope(text)) });
+
+// ---------------------------------------------------------------- inbox
+
+test('finds the storage on page 2 and reads the whole inbox', async () => {
+  const calls = forum({
+    inboxPages: [
+      inbox([{ id: 1, to: 'Alice' }], { pages: [2, 3] }),
+      inbox([{ id: 2, subject: HASH }], { pages: [1, 3] }),
+      inbox([{ id: 3 }], { pages: [1, 2] }),
+    ],
+    docs: { 2: JSON.stringify(FULL) },
+  });
+  const report = await run();
+  assert.equal(report.scan.complete, true);
+  assert.equal(report.scan.pagesRead, 3);
+  assert.deepEqual(report.storages.map((s) => s.row.id), [2]);
+  assert.deepEqual(report.storages[0].value, FULL);
+  assert.equal(report.storages[0].row.date, '19-06-2026 à 13:28');
+  assert.deepEqual(report.others.map((r) => r.id), [3]);
+  assert.equal(calls.filter((c) => c.url.pathname === '/forum1.php').length, 4);
+});
+
+test('duplicates on one page: the library takes the last, Redface 2 the first', async () => {
+  forum({
+    inboxPages: [inbox([{ id: 1, subject: HASH }, { id: 2, subject: HASH }])],
+    docs: { 1: JSON.stringify(FULL), 2: JSON.stringify(envelope({}, { sourceName: 'HFRGMTools' })) },
+  });
+  const { storages, picks } = await run();
+  assert.deepEqual(storages.map((s) => s.signature), ['used', 'new']);
+  assert.equal(picks.library.id, 2);
+  assert.equal(picks.redface2.id, 1);
+});
+
+test('duplicates on two pages: both take the first page', async () => {
+  forum({
+    inboxPages: [inbox([{ id: 1, subject: HASH }], { pages: [2] }), inbox([{ id: 2, subject: HASH }])],
+    docs: { 1: '{}', 2: '{}' },
+  });
+  const { storages, picks } = await run();
+  assert.equal(storages.length, 2);
+  assert.equal(picks.library.id, 1);
+  assert.equal(picks.redface2.id, 1);
+});
+
+test('a failed page makes the scan incomplete, and later pages are still read', async () => {
+  forum({
+    inboxPages: [inbox([{ id: 1 }], { pages: [2, 3] }), 503, inbox([{ id: 3, subject: HASH }])],
+    docs: { 3: '{}' },
+  });
+  const { scan, storages } = await run();
+  assert.equal(scan.complete, false);
+  assert.deepEqual(scan.failed, [2]);
+  assert.equal(storages.length, 1);
+});
+
+test('an empty page that the pager announced is reported, not taken for the end', async () => {
+  forum({ inboxPages: [inbox([{ id: 1 }], { pages: [2, 3] }), inbox([]), inbox([{ id: 3 }])] });
+  const { scan } = await run();
+  assert.deepEqual(scan.failed, [2]);
+  assert.equal(scan.rows.length, 2);
+});
+
+test('stops after three failures in a row', async () => {
+  const calls = forum({ inboxPages: [inbox([{ id: 1 }], { pages: [2, 50] }), 503, 503, 503, 503] });
+  const { scan } = await run();
+  assert.equal(calls.length, 4);
+  assert.match(scan.stopped, /503/);
+});
+
+test('logged out, or blocked: an error, never "no storage"', async () => {
+  forum({ inboxPages: [LOGGED_OUT] });
+  await assert.rejects(run(), /connecté/);
+  forum({ inboxPages: [403] });
+  await assert.rejects(run(), /403/);
+});
+
+test('an empty inbox is a complete scan', async () => {
+  forum({ inboxPages: [inbox([])] });
+  const { scan, storages } = await run();
+  assert.equal(scan.complete, true);
+  assert.equal(storages.length, 0);
+});
+
+test('storages the library cannot see are explained', async () => {
+  forum({
+    inboxPages: [
+      inbox([{ id: 1, subject: ' ' + HASH }, { id: 2, subject: HASH, title: '' }], { pages: [2], scrambled: true }),
+      inbox([{ id: 3, subject: HASH }]),
+    ],
+    docs: { 1: '{}', 2: '{}', 3: '{}' },
+  });
+  const { storages, picks } = await run();
+  assert.match(storages[0].blindSpot, /titre/);
+  assert.match(storages[1].blindSpot, /titre/);
+  assert.match(storages[2].blindSpot, /page 2 .* page 1/);
+  assert.equal(picks.library, null);
+  assert.equal(picks.redface2.id, 1);
+});
+
+test('someone else\'s message is reported as unreadable, not as an empty document', async () => {
+  forum({ inboxPages: [inbox([{ id: 1, subject: HASH, to: 'Mallory' }])] });
+  const { storages } = await run();
+  assert.equal(storages[0].text, undefined);
+  assert.match(storages[0].error, /autre auteur/);
+});
+
+test('entities in the edit form are decoded', async () => {
+  const text = JSON.stringify(envelope({ x: { note: 'a & b "c" <d> éàç &amp;' } }));
+  forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: text } });
+  assert.equal((await run()).storages[0].text, text);
+});
+
+test('cancelling stops the requests', async () => {
+  const controller = new AbortController();
+  const calls = forum({ inboxPages: [inbox([{ id: 1 }], { pages: [2] }), inbox([{ id: 2 }])] });
+  const pending = inspector.inspect({ delay: 5, signal: controller.signal });
+  setTimeout(() => controller.abort(), 0);
+  await assert.rejects(pending);
+  assert.ok(calls.length <= 1);
+});
+
+// ---------------------------------------------------------------- health
+
+test('a healthy document has no warning', () => {
+  const findings = inspector.health(JSON.stringify(FULL), { ok: true, value: FULL });
+  assert.deepEqual(findings.filter((f) => f.level === 'warn' || f.level === 'bad'), []);
+  assert.match(messages({ findings }, 'info'), /DTCloud_GM · 26\/01\/2020 01:53/);
+});
+
+test('truncated, broken, blank: reset ahead', () => {
+  const text = JSON.stringify(FULL);
+  assert.match(messages(healthOf(text.slice(0, 200)), 'bad'), /troncature probable[\s\S]*Remise à zéro imminente/);
+  const broken = text.replace('"lastUpdate":', '"lastUpdate"');
+  assert.equal(inspector.parseEnvelope(broken).truncated, false);
+  assert.ok(broken.includes(inspector.parseEnvelope(broken).excerpt));
+  assert.match(messages(healthOf(broken), 'bad'), /JSON invalide/);
+  assert.doesNotMatch(messages(healthOf('{"data":[],"note":"a " & b"}'), 'bad'), /troncature/); // unescaped quote
+  assert.match(messages(healthOf(''), 'bad'), /vide[\s\S]*Remise à zéro/);
+  assert.match(messages(healthOf('null'), 'bad'), /Remise à zéro/);
+});
+
+test('missing lastUpdate means reset; data without 0.1 means crash', () => {
+  assert.match(messages(healthOf(JSON.stringify(envelope({}, { lastUpdate: undefined }))), 'bad'), /Remise à zéro/);
+  const v2 = healthOf(JSON.stringify({ data: [{ version: '0.2' }], lastUpdate: T }));
+  assert.match(messages(v2, 'bad'), /Aucune entrée 0\.1/);
+  assert.doesNotMatch(messages(v2, 'bad'), /Remise à zéro/);
+  assert.match(messages(v2, 'info'), /0\.2/);
+  assert.match(messages(healthOf(JSON.stringify({ data: {}, lastUpdate: T })), 'bad'), /pas une liste/);
+});
+
+test('signatures', () => {
+  assert.equal(inspector.signature(envelope({}, { sourceName: 'HFRGMTools' })), 'new');
+  assert.equal(inspector.signature(JSON.parse(JSON.stringify(envelope({}, { sourceName: undefined })))), 'reset');
+  assert.equal(inspector.signature(FULL), 'used');
+  assert.equal(inspector.signature({ data: [] }), 'unknown');
+});
+
+test('size above the Redface 2 limit', () => {
+  assert.match(messages(healthOf(JSON.stringify(envelope({ x: 'é'.repeat(33000) }))), 'warn'), /64 Kio/);
+});
+
+test('inventory names the scripts behind each key', () => {
+  const items = inspector.inventory({ ...FULL.data[0], truc: [1], constructor: 1 });
+  assert.deepEqual(items.map((i) => [i.key, i.tools.length, i.count]),
+    [['mpFlags', 2, 2], ['blacklist', 2, 1], ['truc', 0, 1], ['constructor', 0, null]]);
+});
+
+// ---------------------------------------------------------------- structure export
+
+test('the structure export carries no user data', () => {
+  const secret = ['Pseudo_Secret', 'mon sujet', '7654321', 'valeur privée', 't5000123', 'exemple_pseudo', '100001', String(T)];
+  const document = envelope({
+    ...FULL.data[0],
+    blacklist: { list: [{ username: 'exemple_pseudo', createDate: T, Pseudo_Secret: 1 }], Pseudo_Secret: { username: 'x' } },
+    truc: { Pseudo_Secret: { 7654321: 'valeur privée' }, sourceName: 'mon sujet' },
+    'mon sujet': 'valeur privée',
+    __proto__x: 1,
+  }, { Pseudo_Secret: 'valeur privée', sourceName: 'valeur privée' });
+  const text = JSON.stringify(inspector.shapeOf(document, new Date(0)));
+  for (const word of secret) assert.ok(!text.includes(word), word + ' leaked');
+  assert.match(text, /"mpFlags"/);
+  assert.match(text, /"truc"/);
+  assert.match(text, /<autre>/);
+});
+
+test('the structure export shows mixed types and optional fields', () => {
+  const shape = inspector.shapeOf(FULL).data[0].namespaces.find((n) => n.name === 'mpFlags').shape;
+  const item = shape.keys.list.items;
+  assert.equal(shape.keys.sourceName.value, 'DTCloud_GM');
+  assert.equal(shape.keys.list.count, 2);
+  assert.equal(item.keys.post.type, 'mixed');
+  assert.equal(item.keys.uri.seen, 1);
+  assert.equal(item.keys.href.seen, 2);
+});
+
+test('the structure export survives odd documents', () => {
+  for (const value of [null, 1, [], {}, { data: 1 }, { data: [null, 'x', { version: { a: 1 } }] }, JSON.parse('{"__proto__":{"a":1},"data":[{"__proto__":2}]}')]) {
+    assert.doesNotThrow(() => JSON.stringify(inspector.shapeOf(value)));
+  }
+});
+
+// ---------------------------------------------------------------- read-only guard
+
+test('hfrGet refuses any other page, and only ever sends GET', async () => {
+  const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: '{}' } });
+  for (const target of ['bdd.php', 'user/nonlu.php', '../bdd.php', 'https://example.org/']) {
+    await assert.rejects(inspector.hfrGet(target, {}), /refusé/);
+  }
+  assert.equal(calls.length, 0);
+  await run();
+  for (const { url, init } of calls) {
+    assert.equal(url.origin, 'https://forum.hardware.fr');
+    assert.equal(url.searchParams.get('cat'), 'prive');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.body, undefined);
+  }
+});
+
+test('the source has a single fetch and no write path', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../hfr-mpstorage-inspector.user.js'), 'utf8');
+  assert.equal(source.match(/\bfetch\(/g).length, 1);
+  assert.doesNotMatch(source, /bdd\.php|bddpost|nonlu|XMLHttpRequest|sendBeacon|WebSocket|\.submit\(|@require|@connect/i);
+  assert.deepEqual(source.match(/\bmethod: .*/g), ["method: 'GET',"]);
+  assert.doesNotMatch(source, /(inner|outer)HTML\s*=[^=]|insertAdjacentHTML|document\.write|\beval\(/);
+});
+
+test('version is the same everywhere', () => {
+  const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  const { version } = JSON.parse(read('package.json'));
+  const source = read('hfr-mpstorage-inspector.user.js');
+  assert.ok(source.includes('// @version      ' + version + '\n'));
+  assert.ok(source.includes("const VERSION = '" + version + "'"));
+  assert.ok(source.includes('//   ' + version + ' - '));
+  assert.ok(read('CHANGELOG.md').includes('## ' + version + ' '));
+});
