@@ -19,7 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
-//   0.3.0 - Comparaison des positions DT avec les drapeaux du script Multi MP
+//   0.3.0 - Comparaison des positions DT avec les drapeaux du script Multi MP, bouton en bas de page au choix
 //   0.2.0 - Vues des positions DT et de la liste noire, stockage a l'abandon, bouton sur les pages du forum
 //   0.1.1 - Retient les MP trouves : la boite n'est plus reparcourue a chaque ouverture
 //   0.1.0 - Premiere version : recherche des MP de stockage, doublons, sante, cles par script, arbre, exports
@@ -1145,14 +1145,15 @@
   }
 
   // =====================================================================
-  // BUTTON on the forum's pages, in the breadcrumb: the only spot every page type has
+  // BUTTON on the forum's pages: in the breadcrumb, or as a plain link in the footer
   // =====================================================================
 
   const BUTTON_ID = 'mpstorage-inspector-button';
+  const PLACES = ['top', 'bottom', 'hidden'];
 
-  function addButton() {
+  function addTopButton() {
     const breadcrumb = document.querySelector('.arbo');
-    if (!breadcrumb || document.getElementById(BUTTON_ID)) return;
+    if (!breadcrumb) return;
     const button = h('button', {
       type: 'button',
       id: BUTTON_ID,
@@ -1166,25 +1167,44 @@
     else breadcrumb.append(button);
   }
 
-  async function isButtonHidden(store) {
+  /** At the end of HFR's last line, looking like its links. False when that line is missing. */
+  function addFooterLink() {
+    const neighbour = document.querySelector('a[href*="hardware.fr/html/donnees_personnelles"]');
+    if (!neighbour) return false;
+    const open = h('a', {
+      href: '#',
+      role: 'button',
+      title: 'Inspecter le MPStorage (lecture seule)',
+      onclick: (event) => { event.preventDefault(); openPanel(); },
+    }, 'MPStorage');
+    neighbour.parentElement.append(h('span', { id: BUTTON_ID }, ' - ', open));
+    return true;
+  }
+
+  async function readPlace(store) {
     try {
-      return await store.get('button-hidden') === true;
+      const place = await store.get('button-place');
+      if (PLACES.includes(place)) return place;
+      return await store.get('button-hidden') === true ? 'hidden' : 'top'; // setting of version 0.2.0
     } catch (_) {
-      return false;
+      return 'top';
     }
   }
 
-  async function toggleButton(store = extensionStore) {
-    const hidden = !await isButtonHidden(store);
-    await store.set('button-hidden', hidden);
-    if (hidden) {
-      const button = document.getElementById(BUTTON_ID);
-      if (button) button.remove();
-    } else addButton();
+  function showButton(place) {
+    const current = document.getElementById(BUTTON_ID);
+    if (current) current.remove();
+    if (place === 'hidden' || (place === 'bottom' && addFooterLink())) return;
+    addTopButton();
+  }
+
+  async function setPlace(place, store = extensionStore) {
+    showButton(place);
+    await store.set('button-place', place);
   }
 
   async function start(store = extensionStore) {
-    if (!await isButtonHidden(store)) addButton();
+    showButton(await readPlace(store));
   }
 
   // =====================================================================
@@ -1195,7 +1215,7 @@
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, parseMultiMp, compareWithMultiMp, start, toggleButton, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, parseMultiMp, compareWithMultiMp, start, setPlace, openPanel, getPanel: () => panel,
     };
     return;
   }
@@ -1204,6 +1224,8 @@
     ? GM_registerMenuCommand
     : (name, run) => GM.registerMenuCommand(name, run);
   register('Inspecter MPStorage', () => openPanel());
-  register('Afficher ou masquer le bouton sur les pages', () => toggleButton());
+  register('Bouton : en haut de page', () => setPlace('top'));
+  register('Bouton : en bas de page, discret', () => setPlace('bottom'));
+  register('Bouton : masqué', () => setPlace('hidden'));
   start();
 })();

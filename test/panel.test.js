@@ -108,11 +108,45 @@ test('the page button opens the panel, sends nothing before, and can be hidden',
   inspector.getPanel().close();
   assert.ok(calls.length > 0);
 
-  await inspector.toggleButton(store);
+  await inspector.setPlace('hidden', store);
   await inspector.start(store);
   assert.equal(crumb.querySelector('button'), null);
-  await inspector.toggleButton(store);
-  assert.ok(crumb.querySelector('button'));
+});
+
+test('the button can be a footer link, and goes back on top without a footer', async (t) => {
+  const page = document.createElement('div');
+  page.innerHTML = '<div class="arbo"><a href="/">FORUM</a></div><font>(<a href="https://www.hardware.fr/html/donnees_personnelles/">Données</a>)</font>';
+  document.body.append(page);
+  t.after(() => page.remove());
+  const store = memoryStore();
+  forum({ inboxPages: [inbox([])] });
+  await inspector.setPlace('bottom', store);
+  await inspector.start(store);
+  assert.equal(page.querySelector('font').textContent, '(Données) - MPStorage');
+  assert.equal(page.querySelector('.arbo').textContent, 'FORUM');
+  const click = new dom.window.MouseEvent('click', { cancelable: true, bubbles: true });
+  page.querySelector('#mpstorage-inspector-button a').dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true);
+  await inspector.getPanel().ready;
+  inspector.getPanel().close();
+
+  page.querySelector('font').remove();
+  await inspector.start(store);
+  assert.equal(page.querySelector('.arbo').textContent, 'FORUMMPStorage');
+});
+
+test('a button hidden in version 0.2.0 stays hidden', async (t) => {
+  const page = document.createElement('div');
+  page.className = 'arbo';
+  document.body.append(page);
+  t.after(() => page.remove());
+  const store = memoryStore();
+  await store.set('button-hidden', true);
+  await inspector.start(store);
+  assert.equal(page.childElementCount, 0);
+  await inspector.setPlace('top', store);
+  await inspector.start(store);
+  assert.equal(page.querySelectorAll('button').length, 1);
 });
 
 test('safeUrl', () => {

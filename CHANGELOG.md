@@ -3,6 +3,7 @@
 ## 0.3.0 — 2026-12-21
 
 - Comparaison des positions DT du MPStorage avec les drapeaux du script Multi MP, collés depuis Tampermonkey : absents, en avance ou en retard (#8)
+- Place du bouton au choix dans le menu de l'extension : en haut, en bas parmi les liens du forum, ou masqué (#11)
 
 ## 0.2.0 — 2026-12-21
 
