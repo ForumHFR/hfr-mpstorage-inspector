@@ -308,6 +308,50 @@ test('blacklist: sorted, duplicates by case, odd entries kept', () => {
   assert.equal(inspector.decodeBlacklist([]), null);
 });
 
+test('bookmarks: newest first, duplicates, odd entries', () => {
+  const mark = (numreponse, extra) => ({ numreponse, post: '100', cat: '13', author: 'a', label: 'l' + numreponse, createDate: T, ...extra });
+  const items = inspector.decodeBookmarks({ list: [mark(1), mark(2, { createDate: T + 1 }), mark(1), mark(3, { cat: null }), 'x'] });
+  assert.deepEqual(items.map((i) => [i.label, i.cat, i.duplicate]), [['l2', 13, false], ['l1', 13, true], ['l1', 13, true], ['l3', null, false], [null, null, false]]);
+  assert.equal(inspector.decodeBookmarks({}), null);
+});
+
+test('super-favourites: both lists, category only from bookmarks', () => {
+  const items = inspector.decodeSuperFavs({ list: [5, 6], hideableList: [6, null] }, { list: [{ post: '5', cat: '13' }] });
+  assert.deepEqual(items.map((i) => [i.id, i.cat, i.hideable, i.both]), [[5, 13, false, false], [6, null, false, true], [6, null, true, true], [null, null, true, false]]);
+  assert.equal(inspector.decodeSuperFavs(3), null);
+  assert.deepEqual(inspector.decodeSuperFavs({}), []);
+});
+
+test('settings: state, valid colours only, other values', () => {
+  const rows = inspector.decodeSettings({ egoQuote: { active: true, color: '#DCF3F2', wholePost: false }, oemMP: { active: false, number: 3 }, egoPost: { color: 'red;x:url(//a)' }, truc: { active: true }, superFavs: { settings: { active: true } } });
+  assert.deepEqual(rows.map((r) => [r.name, r.active, r.colors.length, r.others.length]),
+    [['egoQuote', true, 1, 1], ['egoPost', null, 0, 1], ['oemMP', false, 0, 1], ['superFavs', true, 0, 0]]);
+});
+
+test('backup comparison: items added, moved and lost', () => {
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  const before = copy(FULL.data[0]);
+  const after = copy(before);
+  assert.deepEqual(inspector.diffEntries(before, after), []);
+  after.mpFlags.lastUpdate = T + 1; // a date alone is not a change
+  after.mpFlags.list.reverse(); // nor is the order
+  assert.deepEqual(inspector.diffEntries(before, after), []);
+
+  after.mpFlags.list.find((f) => f.post === 100001).page = 4;
+  after.mpFlags.list.push(flag(9, 1, 1));
+  after.blacklist.list = [{ username: 'autre' }];
+  after.egoPost = { active: true };
+  after.truc = 1;
+  const diff = Object.fromEntries(inspector.diffEntries(before, after).map((r) => [r.key, r]));
+  const [flags] = diff.mpFlags.lists;
+  assert.deepEqual([flags.added.length, flags.removed.length, flags.changed.length], [1, 0, 1]);
+  assert.deepEqual([flags.changed[0][0][0].page, flags.changed[0][1][0].page], [3, 4]);
+  assert.deepEqual([diff.blacklist.lists[0].removed[0].username, diff.blacklist.lists[0].added[0].username], ['exemple_pseudo', 'autre']);
+  assert.deepEqual([diff.egoPost.state, diff.egoPost.fields[0]], ['added', ['active', undefined, true]]);
+  assert.equal(diff.truc.state, 'added');
+  assert.deepEqual(inspector.diffEntries(before, {}).map((r) => r.state), ['removed', 'removed']); // a wiped storage
+});
+
 // ---------------------------------------------------------------- structure export
 
 test('the structure export carries no user data', () => {

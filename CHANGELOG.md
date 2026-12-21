@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 — 2026-12-21
+
+- Comparaison avec une sauvegarde : ce qui a été ajouté, modifié ou perdu, clé par clé (#7)
+- Vue des marque-pages de ClaudeMarks et des super-favoris (#5)
+- Vue des réglages de HFR4K, avec aperçu des couleurs (#6)
+
 ## 0.5.0 — 2026-12-21
 
 - Options dans l'inspecteur : place du bouton et affichage, appliqués tout de suite (#13)

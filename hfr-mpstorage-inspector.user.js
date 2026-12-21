@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.5.0
+// @version      0.6.0
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.6.0 - Comparaison avec une sauvegarde, vues des marque-pages, super-favoris et reglages HFR4K
 //   0.5.0 - Options dans l'inspecteur, plus dans le menu de l'extension
 //   0.4.0 - S'affiche dans la page (ou par-dessus, au choix), avec les couleurs du forum
 //   0.3.1 - Bouton dans la barre du haut, a gauche de Recherche, au choix
@@ -31,7 +32,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.5.0';
+  const VERSION = '0.6.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -582,20 +583,124 @@
     }).sort((x, y) => DIFFERENCES.indexOf(x.state) - DIFFERENCES.indexOf(y.state) || y.id - x.id);
   }
 
+  function normalizeName(name) {
+    return name.replace(/\u200b/g, '').trim().toLowerCase();
+  }
+
   /** Usernames sorted, with those that only differ by case or invisible characters marked. */
   function decodeBlacklist(value) {
     const list = listOf(value);
     if (!list) return null;
-    const normalize = (name) => name.replace(/\u200b/g, '').trim().toLowerCase();
     const items = list.map((item) => {
       const name = isObject(item) && typeof item.username === 'string' ? item.username : null;
-      return { name, key: name === null ? null : normalize(name), date: isObject(item) ? formatDate(item.createDate) : null };
+      return { name, key: name === null ? null : normalizeName(name), date: isObject(item) ? formatDate(item.createDate) : null };
     });
     const counts = new Map();
     for (const { key } of items) counts.set(key, (counts.get(key) || 0) + 1);
     return items
       .map((item) => ({ ...item, duplicate: item.key !== null && counts.get(item.key) > 1 }))
       .sort((a, b) => (a.key === null) - (b.key === null) || String(a.key).localeCompare(String(b.key), 'fr'));
+  }
+
+  /** ClaudeMarks bookmarks: messages of public topics, newest first. */
+  function decodeBookmarks(value) {
+    const list = listOf(value);
+    if (!list) return null;
+    const items = list.map((mark) => {
+      if (!isObject(mark)) return { label: null, author: null, date: null, time: 0, cat: null, id: null, message: null };
+      return {
+        label: typeof mark.label === 'string' ? mark.label : null,
+        author: typeof mark.author === 'string' ? mark.author : null,
+        date: formatDate(mark.createDate),
+        time: formatDate(mark.createDate) ? mark.createDate : 0,
+        cat: positiveInteger(mark.cat), id: positiveInteger(mark.post), message: positiveInteger(mark.numreponse),
+      };
+    });
+    const same = (a, b) => a.message !== null && a.message === b.message && a.cat === b.cat;
+    return items.map((item) => ({ ...item, duplicate: items.filter((other) => same(item, other)).length > 1 }))
+      .sort((a, b) => b.time - a.time);
+  }
+
+  /** Topics of both lists. The storage has no category, only the bookmarks may tell it. */
+  function decodeSuperFavs(value, bookmarks) {
+    if (!isObject(value)) return null;
+    const lists = ['list', 'hideableList'].map((name) => (Array.isArray(value[name]) ? value[name] : []));
+    const cats = new Map((decodeBookmarks(bookmarks) || []).filter((mark) => mark.id && mark.cat).map((mark) => [mark.id, mark.cat]));
+    return lists.flatMap((list, index) => list.map((raw) => {
+      const id = positiveInteger(raw);
+      return { id, cat: cats.get(id) || null, hideable: index === 1, both: id !== null && lists.every((other) => other.some((x) => positiveInteger(x) === id)) };
+    }));
+  }
+
+  const SETTINGS = [...NAMESPACES].filter(([, { label }]) => label === 'réglage').map(([key]) => key);
+
+  /** HFR4K settings as rows: on or off, colours, and whatever else they hold. */
+  function decodeSettings(entry) {
+    const sources = SETTINGS.filter((key) => isObject(entry[key])).map((key) => [key, entry[key]]);
+    if (isObject(entry.superFavs) && isObject(entry.superFavs.settings)) sources.push(['superFavs', entry.superFavs.settings]);
+    return sources.map(([name, setting]) => {
+      const others = Object.entries(setting).filter(([key]) => !['active', 'sourceName', 'lastUpdate'].includes(key));
+      const isColor = ([, value]) => typeof value === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(value);
+      return {
+        name,
+        active: typeof setting.active === 'boolean' ? setting.active : null,
+        colors: others.filter(isColor),
+        others: others.filter((pair) => !isColor(pair)),
+      };
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Differences between a backup and the current storage
+  // ---------------------------------------------------------------------
+
+  /** What makes two list items the same one, before and after. */
+  function identityOf(key, item) {
+    if (key === 'mpFlags' && isObject(item) && positiveInteger(item.post)) return 'id:' + positiveInteger(item.post);
+    if (key === 'blacklist' && isObject(item) && typeof item.username === 'string') return 'name:' + normalizeName(item.username);
+    if (key === 'bookmarks' && isObject(item) && positiveInteger(item.numreponse)) return 'message:' + item.cat + ':' + item.numreponse;
+    return 'value:' + JSON.stringify(item);
+  }
+
+  function diffLists(key, before, after) {
+    const group = (list) => {
+      const groups = new Map();
+      for (const item of list) {
+        const id = identityOf(key, item);
+        groups.set(id, [...(groups.get(id) || []), item]);
+      }
+      return groups;
+    };
+    const [old, now] = [group(before), group(after)];
+    const added = [];
+    const removed = [];
+    const changed = [];
+    for (const [id, items] of now) if (!old.has(id)) added.push(...items);
+    for (const [id, items] of old) {
+      if (!now.has(id)) removed.push(...items);
+      else if (JSON.stringify(items) !== JSON.stringify(now.get(id))) changed.push([items, now.get(id)]);
+    }
+    return { added, removed, changed };
+  }
+
+  /** One result per key that differs. Dates and tool names alone do not count as a difference. */
+  function diffEntries(before, after) {
+    const results = [];
+    for (const key of new Set([...namespaceKeys(before), ...namespaceKeys(after)])) {
+      const [old, now] = [before, after].map((entry) => (Object.hasOwn(entry, key) ? entry[key] : undefined));
+      const result = { key, state: old === undefined ? 'added' : now === undefined ? 'removed' : 'changed', lists: [], fields: [] };
+      const [oldFields, nowFields] = [old, now].map((value) => (isObject(value) ? value : value === undefined ? {} : { '': value }));
+      for (const field of new Set([...Object.keys(oldFields), ...Object.keys(nowFields)])) {
+        if (field === 'sourceName' || field === 'lastUpdate') continue;
+        const [a, b] = [oldFields, nowFields].map((fields) => (Object.hasOwn(fields, field) ? fields[field] : undefined));
+        if ([a, b].every((value) => value === undefined || Array.isArray(value))) {
+          const lists = diffLists(key, a || [], b || []);
+          if (lists.added.length || lists.removed.length || lists.changed.length) result.lists.push({ field, ...lists });
+        } else if (JSON.stringify(a) !== JSON.stringify(b)) result.fields.push([field, a, b]);
+      }
+      if (result.state !== 'changed' || result.lists.length || result.fields.length) results.push(result);
+    }
+    return results;
   }
 
   /** Which storage message each client would bind to if it searched the inbox now. */
@@ -820,6 +925,7 @@
     button:focus-visible, summary:focus-visible, a:focus-visible { outline:2px solid var(--link); outline-offset:1px; }
     details.view { margin:12px 0; } details.view > summary { font-weight:600; } input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; margin:4px 0; }
     textarea { box-sizing:border-box; width:100%; font:12px/1.5 ui-monospace, monospace; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:6px 8px; }
+    .color { display:inline-block; margin-right:12px; } .swatch { display:inline-block; width:12px; height:12px; margin-right:4px; border:1px solid var(--line); vertical-align:-1px; }
     .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
     fieldset { border:0; margin:0; padding:0; } legend { font-weight:600; padding:0; } label { display:block; cursor:pointer; }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; } .dim { color:var(--dim); } a { color:var(--link); }
@@ -979,14 +1085,118 @@
       items.length > 10 ? search : null, list];
   }
 
+  function renderBookmarks(value) {
+    const items = decodeBookmarks(value);
+    if (!items) return null;
+    return [
+      h('p', {}, plural(items.length, 'marque-page', 'marque-pages') + '.'),
+      table(['Marque-page', 'Auteur', 'Ajouté le', 'À vérifier'], items.map((item) => {
+        const label = item.label || (item.message ? 'Message ' + item.message : 'entrée illisible');
+        const known = item.cat && item.id && item.message;
+        return [
+          known ? link(ORIGIN + '/forum2.php?config=hfr.inc&cat=' + item.cat + '&post=' + item.id + '&numreponse=' + item.message + '#t' + item.message, label) : label,
+          item.author || '', item.date || '',
+          [known ? null : 'lien impossible', item.duplicate ? 'en double' : null].filter(Boolean).join(', ')];
+      })),
+    ];
+  }
+
+  function renderSuperFavs(value, threads, entry) {
+    const items = decodeSuperFavs(value, entry.bookmarks);
+    if (!items) return null;
+    return [
+      h('p', {}, plural(items.filter((item) => !item.hideable).length, 'super-favori') + ', ' + plural(items.filter((item) => item.hideable).length, 'sujet masquable', 'sujets masquables') + '.'),
+      items.length ? table(['Sujet', 'Liste', 'À vérifier'], items.map((item) => [
+        item.id && item.cat ? link(ORIGIN + '/forum2.php?config=hfr.inc&cat=' + item.cat + '&post=' + item.id, 'Sujet ' + item.id) : item.id ? 'Sujet ' + item.id : 'entrée illisible',
+        item.hideable ? 'masquables' : 'super-favoris', item.both ? 'dans les deux listes' : ''])) : null,
+      items.some((item) => item.id && !item.cat) ? h('p', { class: 'dim' }, 'Le stockage ne dit pas dans quelle catégorie est un sujet, et HFR en a besoin pour l\'ouvrir. Seuls les sujets qui ont aussi un marque-page ont un lien.') : null,
+    ];
+  }
+
+  function renderSettings(value, threads, entry) {
+    const states = new Map([[true, 'actif'], [false, 'inactif'], [null, '']]);
+    return table(['Réglage', 'État', 'Couleurs', 'Autres valeurs'], decodeSettings(entry).map((item) => [
+      item.name, states.get(item.active),
+      h('span', {}, item.colors.map(([name, color]) => h('span', { class: 'color' }, h('span', { class: 'swatch', style: 'background:' + color }), name + ' ' + color))),
+      item.others.map(([name, other]) => name + ' : ' + JSON.stringify(other)).join(', ')]));
+  }
+
+  // --- Comparison with a backup
+
+  function describeItem(key, item, threads) {
+    if (key === 'mpFlags' && isObject(item) && positiveInteger(item.post)) {
+      const { id, page } = positionOf(item);
+      return (threads[id] || 'MP ' + id) + (page ? ', page ' + page : '');
+    }
+    if (key === 'blacklist' && isObject(item) && typeof item.username === 'string') return item.username;
+    if (key === 'bookmarks' && isObject(item) && typeof item.label === 'string') return item.label;
+    return shorten(item);
+  }
+
+  function shorten(value) {
+    const text = value === undefined ? 'absent' : JSON.stringify(value);
+    return text.length > 120 ? text.slice(0, 120) + '…' : text;
+  }
+
+  function renderDifferences(results, threads) {
+    if (!results.length) return [h('p', {}, 'Aucune différence de contenu.')];
+    const states = { added: 'nouvelle clé', removed: 'clé disparue', changed: '' };
+    return results.map(({ key, state, lists, fields }) => {
+      const say = (item) => describeItem(key, item, threads);
+      const rows = [
+        ...lists.flatMap(({ removed, added, changed }) => [
+          ...removed.map((item) => ['disparu', say(item)]),
+          ...changed.map(([a, b]) => {
+            const [from, to] = [a, b].map((items) => items.map(say).join(' et '));
+            return ['modifié', from === to ? a.map(shorten).join(' et ') + ' → ' + b.map(shorten).join(' et ') : from + ' → ' + to];
+          }),
+          ...added.map((item) => ['ajouté', say(item)]),
+        ]),
+        ...fields.map(([field, a, b]) => ['modifié', (field ? field + ' : ' : '') + shorten(a) + ' → ' + shorten(b)]),
+      ];
+      return h('div', {}, h('h3', {}, key + (states[state] ? ' · ' + states[state] : '')), rows.length ? table(['Depuis la sauvegarde', 'Élément'], rows) : null);
+    });
+  }
+
+  function renderBackupComparison(storage, threads) {
+    const result = h('div', { role: 'status' });
+    const input = h('input', { type: 'file', accept: '.json,application/json,text/plain', 'aria-label': 'Fichier de sauvegarde' });
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const say = (message) => result.replaceChildren(h('p', {}, message));
+      let backup;
+      try {
+        backup = parseEnvelope(await file.text());
+      } catch (_) {
+        say('Ce fichier n\'a pas pu être lu.');
+        return;
+      }
+      const before = backup.ok ? v01Entry(backup.value) : null;
+      if (!before) {
+        say('Ce fichier n\'est pas une sauvegarde de MPStorage 0.1.');
+        return;
+      }
+      result.replaceChildren(
+        h('p', {}, 'Sauvegarde : ' + describeStamp(backup.value) + '. Maintenant : ' + describeStamp(storage.value) + '.'),
+        ...renderDifferences(diffEntries(before, storage.entry || {}), threads));
+    });
+    return h('details', { class: 'view' }, h('summary', {}, 'Comparer avec une sauvegarde'),
+      h('p', {}, 'Choisissez un fichier obtenu avec « Télécharger le texte brut ». Il est lu dans votre navigateur et n\'est ni envoyé ni enregistré.'),
+      input, result);
+  }
+
   const VIEWS = [
     { key: 'mpFlags', title: 'Positions de lecture des DT', render: renderFlags, open: true },
     { key: 'blacklist', title: 'Liste noire', render: renderBlacklist, open: false },
+    { key: 'bookmarks', title: 'Marque-pages', render: renderBookmarks, open: false },
+    { key: 'superFavs', title: 'Super-favoris', render: renderSuperFavs, open: false },
+    { has: (entry) => decodeSettings(entry).length > 0, title: 'Réglages HFR4K', render: renderSettings, open: false },
   ];
 
   function renderViews(entry, threads) {
-    return VIEWS.filter(({ key }) => Object.hasOwn(entry, key)).map(({ key, title, render, open }) => {
-      const content = render(entry[key], threads) || [h('p', {}, 'Format inattendu : voyez l\'arbre ci-dessous.')];
+    return VIEWS.filter(({ key, has }) => (has ? has(entry) : Object.hasOwn(entry, key))).map(({ key, title, render, open }) => {
+      const content = render(entry[key], threads, entry) || [h('p', {}, 'Format inattendu : voyez l\'arbre ci-dessous.')];
       return h('details', open ? { class: 'view', open: '' } : { class: 'view' }, h('summary', {}, title), content);
     });
   }
@@ -1074,6 +1284,7 @@
       if (tree.tagName === 'DETAILS') tree.open = true;
       section.append(h('h3', {}, 'Contenu'), h('div', { class: 'tree' }, tree));
     }
+    if (storage.parsed.ok) section.append(renderBackupComparison(storage, threads));
     const status = h('span', { class: 'dim', role: 'status' });
     const structure = h('div');
     const day = new Date().toISOString().slice(0, 10);
@@ -1383,7 +1594,7 @@
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
     };
     return;
   }

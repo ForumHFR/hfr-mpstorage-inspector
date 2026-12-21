@@ -223,6 +223,26 @@ test('opens inside the page under the breadcrumb, or over it', async (t) => {
   inspector.getPanel().close();
 });
 
+test('backup comparison in the panel: wiped data shows up, nothing is sent', async () => {
+  const wiped = { data: [{ version: '0.1', sourceName: 'HFRGMTools', lastUpdate: 1 }], lastUpdate: 1 };
+  const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(wiped) } });
+  await inspector.openPanel({ delay: 0 });
+  const root = inspector.getPanel().host.shadowRoot;
+  const input = root.querySelector('input[type=file]');
+  const sent = calls.length;
+  const load = async (text) => {
+    Object.defineProperty(input, 'files', { configurable: true, value: [{ text: async () => text }] });
+    input.dispatchEvent(new dom.window.Event('change'));
+    await new Promise((resolve) => setImmediate(resolve));
+    return input.closest('details').querySelector('[role=status]').textContent;
+  };
+  assert.match(await load('{"data":'), /pas une sauvegarde/);
+  assert.match(await load(JSON.stringify(FULL)), /mpFlags · clé disparue.*disparuMP 100001, page 3.*blacklist · clé disparue.*exemple_pseudo/);
+  assert.match(await load(JSON.stringify(wiped)), /Aucune différence/);
+  assert.equal(calls.length, sent);
+  inspector.getPanel().close();
+});
+
 test('options apply at once, without a new scan, and are kept', async (t) => {
   const page = document.createElement('div');
   page.innerHTML = '<div class="arbo"><a href="/">FORUM</a></div>';
