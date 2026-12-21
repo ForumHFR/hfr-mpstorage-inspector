@@ -135,6 +135,21 @@ test('the button can be a footer link, and goes back on top without a footer', a
   assert.equal(page.querySelector('.arbo').textContent, 'FORUMMPStorage');
 });
 
+test('the button can sit in the menu bar, and goes back to the breadcrumb without one', async (t) => {
+  const page = document.createElement('div');
+  page.innerHTML = '<table class="hfrheadmenu"><tbody><tr><td><a class="cHeader" href="/search.php?config=hardwarefr.inc">Recherche</a></td></tr></tbody></table><div class="arbo"><a href="/">FORUM</a></div>';
+  document.body.append(page);
+  t.after(() => page.remove());
+  const store = memoryStore();
+  await inspector.setPlace('bar', store);
+  await inspector.start(store);
+  assert.equal(page.querySelector('td').textContent, 'MPStorage | Recherche');
+  assert.equal(page.querySelector('td a').className, 'cHeader');
+  page.querySelector('table').remove();
+  await inspector.start(store);
+  assert.equal(page.querySelector('.arbo').textContent, 'FORUMMPStorage');
+});
+
 test('a button hidden in version 0.2.0 stays hidden', async (t) => {
   const page = document.createElement('div');
   page.className = 'arbo';

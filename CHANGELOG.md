@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 — 2026-12-21
+
+- Bouton au choix dans la barre du haut du forum, à gauche de « Recherche »
+
 ## 0.3.0 — 2026-12-21
 
 - Comparaison des positions DT du MPStorage avec les drapeaux du script Multi MP, collés depuis Tampermonkey : absents, en avance ou en retard (#8)

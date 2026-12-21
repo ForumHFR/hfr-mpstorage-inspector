@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.3.0
+// @version      0.3.1
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.3.1 - Bouton dans la barre du haut, a gauche de Recherche, au choix
 //   0.3.0 - Comparaison des positions DT avec les drapeaux du script Multi MP, bouton en bas de page au choix
 //   0.2.0 - Vues des positions DT et de la liste noire, stockage a l'abandon, bouton sur les pages du forum
 //   0.1.1 - Retient les MP trouves : la boite n'est plus reparcourue a chaque ouverture
@@ -28,7 +29,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.3.0';
+  const VERSION = '0.3.1';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -1145,11 +1146,11 @@
   }
 
   // =====================================================================
-  // BUTTON on the forum's pages: in the breadcrumb, or as a plain link in the footer
+  // BUTTON on the forum's pages: in the breadcrumb, or as a plain link in the menu bar or the footer
   // =====================================================================
 
   const BUTTON_ID = 'mpstorage-inspector-button';
-  const PLACES = ['top', 'bottom', 'hidden'];
+  const PLACES = ['top', 'bar', 'bottom', 'hidden'];
 
   function addTopButton() {
     const breadcrumb = document.querySelector('.arbo');
@@ -1167,16 +1168,29 @@
     else breadcrumb.append(button);
   }
 
-  /** At the end of HFR's last line, looking like its links. False when that line is missing. */
-  function addFooterLink() {
-    const neighbour = document.querySelector('a[href*="hardware.fr/html/donnees_personnelles"]');
-    if (!neighbour) return false;
-    const open = h('a', {
+  function plainLink(attributes) {
+    return h('a', {
+      ...attributes,
       href: '#',
       role: 'button',
       title: 'Inspecter le MPStorage (lecture seule)',
       onclick: (event) => { event.preventDefault(); openPanel(); },
     }, 'MPStorage');
+  }
+
+  /** In HFR's menu bar, left of the search link. False when that link is missing. */
+  function addBarLink() {
+    const search = document.querySelector('.hfrheadmenu a[href*="/search.php"]');
+    if (!search) return false;
+    search.before(h('span', { id: BUTTON_ID }, plainLink({ class: search.className }), ' | '));
+    return true;
+  }
+
+  /** At the end of HFR's last line, looking like its links. False when that line is missing. */
+  function addFooterLink() {
+    const neighbour = document.querySelector('a[href*="hardware.fr/html/donnees_personnelles"]');
+    if (!neighbour) return false;
+    const open = plainLink();
     neighbour.parentElement.append(h('span', { id: BUTTON_ID }, ' - ', open));
     return true;
   }
@@ -1194,7 +1208,7 @@
   function showButton(place) {
     const current = document.getElementById(BUTTON_ID);
     if (current) current.remove();
-    if (place === 'hidden' || (place === 'bottom' && addFooterLink())) return;
+    if (place === 'hidden' || (place === 'bottom' && addFooterLink()) || (place === 'bar' && addBarLink())) return;
     addTopButton();
   }
 
@@ -1224,7 +1238,8 @@
     ? GM_registerMenuCommand
     : (name, run) => GM.registerMenuCommand(name, run);
   register('Inspecter MPStorage', () => openPanel());
-  register('Bouton : en haut de page', () => setPlace('top'));
+  register('Bouton : à côté de « FORUM HardWare.fr »', () => setPlace('top'));
+  register('Bouton : dans la barre du haut, à gauche de Recherche', () => setPlace('bar'));
   register('Bouton : en bas de page, discret', () => setPlace('bottom'));
   register('Bouton : masqué', () => setPlace('hidden'));
   start();
