@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 — 2026-12-21
+
+- Les MP trouvés sont retenus, par compte, dans le stockage de l'extension : la boîte n'est plus reparcourue à chaque ouverture, seul le contenu est relu
+- Bouton « Reparcourir la boîte » pour chercher de nouveaux doublons
+
 ## 0.1.0 — 2026-12-21
 
 Première version, en lecture seule.

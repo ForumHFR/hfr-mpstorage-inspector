@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { inspector, HASH, inbox, forum, envelope, FULL, dom } = require('./helpers');
+const { inspector, HASH, inbox, forum, envelope, FULL, dom, memoryStore, login } = require('./helpers');
 
 async function open(setup) {
   forum(setup);
@@ -29,6 +29,24 @@ test('storage content is shown as text, and only forum links are clickable', asy
   for (const link of main.querySelectorAll('a')) assert.ok(link.href.startsWith('https://forum.hardware.fr/'));
   close();
   assert.equal(inspector.getPanel(), null);
+});
+
+test('a remembered scan is dated, and can be run again', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const store = memoryStore();
+  const setup = { inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(FULL) } };
+  forum(setup);
+  await inspector.inspect({ delay: 0, store });
+  delete setup.docs[1];
+  await inspector.openPanel({ delay: 0, store });
+  const { host, close } = inspector.getPanel();
+  const main = host.shadowRoot.querySelector('main');
+  assert.match(main.textContent, /Boîte parcourue le .*n'est plus lisible/);
+  host.shadowRoot.querySelector('header button').click();
+  await inspector.getPanel().ready;
+  assert.doesNotMatch(main.textContent, /Boîte parcourue le/);
+  close();
 });
 
 test('safeUrl', () => {

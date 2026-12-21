@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { inspector, HASH, inbox, forum, envelope, FULL, LOGGED_OUT, T } = require('./helpers');
+const { inspector, HASH, inbox, forum, envelope, FULL, LOGGED_OUT, T, memoryStore, login } = require('./helpers');
 
 const run = () => inspector.inspect({ delay: 0 });
 const messages = (storage, level) => storage.findings.filter((f) => f.level === level).map((f) => f.message).join('\n');
@@ -127,6 +127,60 @@ test('cancelling stops the requests', async () => {
   setTimeout(() => controller.abort(), 0);
   await assert.rejects(pending);
   assert.ok(calls.length <= 1);
+});
+
+// ---------------------------------------------------------------- memory
+
+test('the second run only reads the remembered messages, with fresh content', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const store = memoryStore();
+  const inboxPages = [inbox([{ id: 1, subject: HASH }, { id: 2 }, { id: 3, to: 'Bob', subject: 'privé' }])];
+  forum({ inboxPages, docs: { 1: '{}' } });
+  assert.equal((await inspector.inspect({ delay: 0, store })).scannedAt, null);
+  const saved = [...store.values.values()].join();
+  assert.doesNotMatch(saved, /Bob|privé/); // other conversations are not kept
+
+  let calls = forum({ inboxPages, docs: { 1: JSON.stringify(FULL) } });
+  const again = await inspector.inspect({ delay: 0, store });
+  assert.deepEqual(calls.map((c) => c.url.pathname), ['/forum2.php', '/message.php']);
+  assert.ok(again.scannedAt);
+  assert.deepEqual(again.storages[0].value, FULL);
+  assert.deepEqual(again.others.map((r) => r.id), [2]);
+  assert.equal(again.picks.library.id, 1);
+  assert.ok(![...store.values.values()].join().includes('exemple_pseudo'));
+
+  calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }, { id: 9, subject: HASH }])], docs: { 1: '{}', 9: '{}' } });
+  assert.equal((await inspector.inspect({ delay: 0, store, rescan: true })).storages.length, 2);
+  assert.equal((await inspector.inspect({ delay: 0, store })).storages.length, 2);
+});
+
+test('memory belongs to one account, and "nothing found" is not remembered', async (t) => {
+  t.after(() => login(null));
+  const store = memoryStore();
+  const scans = async (rows) => {
+    const calls = forum({ inboxPages: [inbox(rows)], docs: { 1: '{}' } });
+    await inspector.inspect({ delay: 0, store });
+    return calls.some((c) => c.url.pathname === '/forum1.php');
+  };
+  login('Alice');
+  assert.equal(await scans([{ id: 5 }]), true);
+  assert.equal(await scans([{ id: 1, subject: HASH }]), true);
+  assert.equal(await scans([]), false);
+  login('Bob');
+  assert.equal(await scans([{ id: 1, subject: HASH }]), true);
+  login(null);
+  assert.equal(await scans([{ id: 1, subject: HASH }]), true);
+  assert.equal(await scans([{ id: 1, subject: HASH }]), true);
+});
+
+test('broken memory or storage falls back to a full scan', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  t.mock.method(console, 'warn', () => {});
+  forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: '{}' } });
+  const broken = { get: async () => '{"format":1}', set: async () => { throw new Error('full'); } };
+  assert.equal((await inspector.inspect({ delay: 0, store: broken })).storages.length, 1);
 });
 
 // ---------------------------------------------------------------- health

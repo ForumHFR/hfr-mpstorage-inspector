@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.1.0
+// @version      0.1.1
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -10,18 +10,23 @@
 // @noframes
 // @grant        GM_registerMenuCommand
 // @grant        GM.registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM.getValue
+// @grant        GM.setValue
 // @updateURL    https://github.com/ForumHFR/hfr-mpstorage-inspector/raw/refs/heads/master/hfr-mpstorage-inspector.user.js
 // @downloadURL  https://github.com/ForumHFR/hfr-mpstorage-inspector/raw/refs/heads/master/hfr-mpstorage-inspector.user.js
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.1.1 - Retient les MP trouves : la boite n'est plus reparcourue a chaque ouverture
 //   0.1.0 - Premiere version : recherche des MP de stockage, doublons, sante, cles par script, arbre, exports
 // ---
 
 (function () {
   'use strict';
 
-  const VERSION = '0.1.0';
+  const VERSION = '0.1.1';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -531,11 +536,67 @@
   }
 
   // =====================================================================
+  // MEMORY: where the storage messages are, per account. Never what they contain.
+  // =====================================================================
+
+  const MEMORY_FORMAT = 1;
+
+  const extensionStore = {
+    async get(key) {
+      return typeof GM_getValue !== 'undefined' ? GM_getValue(key, null) : GM.getValue(key, null);
+    },
+    async set(key, value) {
+      return typeof GM_setValue !== 'undefined' ? GM_setValue(key, value) : GM.setValue(key, value);
+    },
+  };
+
+  /** Without a known account nothing is remembered: ids belong to one inbox only. */
+  function memoryKey() {
+    const match = document.cookie.match(/(?:^|;\s*)md_user=([^;]+)/);
+    return match ? 'inbox:' + match[1].toLowerCase() : null;
+  }
+
+  async function recallScan(store) {
+    const key = memoryKey();
+    if (!key) return null;
+    try {
+      const memory = JSON.parse(await store.get(key));
+      return memory && memory.format === MEMORY_FORMAT && memory.scan.rows.length ? memory : null;
+    } catch (error) {
+      console.warn('[MPStorage Inspector] mémoire illisible', error);
+      return null;
+    }
+  }
+
+  async function rememberScan(store, key, scan, savedAt) {
+    // Nothing found: search again next time, a script may have created the message meanwhile.
+    const found = scan.rows.some((row) => row.subject === STORAGE_HASH);
+    const kept = scan.rows.filter(isRelevant);
+    try {
+      await store.set(key, JSON.stringify(found ? { format: MEMORY_FORMAT, savedAt, scan: { ...scan, rows: kept } } : null));
+    } catch (error) {
+      console.warn('[MPStorage Inspector] mémoire non enregistrée', error);
+    }
+  }
+
+  function isRelevant(row) {
+    return row.subject === STORAGE_HASH || row.correspondent.toLowerCase() === STORAGE_RECIPIENT;
+  }
+
+  // =====================================================================
   // FULL RUN
   // =====================================================================
 
   async function inspect(options = {}) {
-    const scan = await scanInbox(options);
+    const store = options.store || extensionStore;
+    const memory = options.rescan ? null : await recallScan(store);
+    let scan = memory && memory.scan;
+    if (!scan) {
+      const key = memoryKey();
+      scan = await scanInbox(options);
+      // Same account at both ends of the scan, or the result belongs to nobody in particular.
+      if (key && key === memoryKey()) await rememberScan(store, key, scan, Date.now());
+    }
     const storages = [];
     for (const row of scan.rows.filter((candidate) => candidate.subject === STORAGE_HASH)) {
       const storage = { row, blindSpot: libraryBlindSpot(row, scan), ...(await readStorage(row, options)) };
@@ -552,8 +613,9 @@
     }
     return {
       scan,
+      scannedAt: memory ? memory.savedAt : null,
       storages,
-      others: scan.rows.filter((row) => row.subject !== STORAGE_HASH && row.correspondent.toLowerCase() === STORAGE_RECIPIENT),
+      others: scan.rows.filter((row) => row.subject !== STORAGE_HASH && isRelevant(row)),
       picks: predictPicks(scan),
     };
   }
@@ -672,6 +734,10 @@
     const nodes = [h('p', {}, plural(scan.pagesRead, 'page') + ' de MP ' + (scan.pagesRead > 1 ? 'lues' : 'lue') + ' · '
       + plural(storages.length, 'MP de stockage', 'MP de stockage') + '.')];
     const list = [];
+    if (report.scannedAt) {
+      nodes.push(h('p', { class: 'dim' }, 'Boîte parcourue le ' + formatDate(report.scannedAt) + ', contenu relu à l\'instant. Pour chercher un nouveau doublon, reparcourez la boîte.'));
+      if (storages.some((storage) => storage.error)) list.push(finding('warn', 'Un MP retenu n\'est plus lisible. Reparcourez la boîte pour mettre la liste à jour.'));
+    }
     if (!scan.complete) {
       const missing = scan.failed.length ? ' Pages non lues : ' + scan.failed.join(', ') + '.' : '';
       list.push(finding('warn', 'Parcours incomplet' + (scan.stopped ? ', ' + scan.stopped : '') + '.' + missing + ' Un MP de stockage peut s\'y trouver.'));
@@ -784,14 +850,15 @@
     const onKey = (event) => {
       if (event.key === 'Escape') close();
     };
-    const run = async () => {
+    const run = async (rescan) => {
       if (controller) controller.abort();
       const current = controller = new AbortController();
-      const progress = h('p', { role: 'status' }, 'Lecture de la boîte de MP…');
+      const progress = h('p', { role: 'status' }, 'Lecture…');
       main.replaceChildren(progress);
       try {
         const report = await inspect({
           ...options,
+          rescan,
           signal: current.signal,
           onProgress: (page, last) => { progress.textContent = 'Lecture de la boîte de MP, page ' + page + (last > page ? ' sur ' + last + ' ou plus' : '') + '…'; },
         });
@@ -804,7 +871,7 @@
       }
     };
 
-    const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(); } }, 'Relancer');
+    const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(true); } }, 'Reparcourir la boîte');
     root.append(h('style', {}, CSS), h('div', { class: 'panel', role: 'dialog', 'aria-label': 'MPStorage Inspector' },
       h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · lecture seule')),
         refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
@@ -813,7 +880,7 @@
     document.addEventListener('keydown', onKey, true);
     panel = { focus: () => refresh.focus(), ready: null, host, close };
     refresh.focus();
-    panel.ready = run();
+    panel.ready = run(false);
     return panel.ready;
   }
 

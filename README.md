@@ -12,6 +12,8 @@ Userscript pour [forum.hardware.fr](https://forum.hardware.fr) qui montre ce que
 
 Rien ne se lance tant que vous n'avez pas choisi cette commande.
 
+La première fois, le script parcourt toute la boîte de MP, puis il retient où sont les MP de stockage (numéro, page, date), dans le stockage de l'extension et séparément pour chaque compte. Le contenu, lui, n'est jamais conservé : il est relu à chaque ouverture. **Reparcourir la boîte** relance une recherche complète.
+
 ## Ce qu'il montre
 
 - **Les MP de stockage**, en parcourant toute la boîte. S'il y en a plusieurs, un tableau les compare et indique lequel les scripts et Redface 2 choisiraient.

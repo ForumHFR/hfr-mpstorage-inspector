@@ -64,6 +64,16 @@ function forum({ inboxPages, docs = {} }) {
   return calls;
 }
 
+/** Fake extension storage. */
+function memoryStore() {
+  const values = new Map();
+  return { values, get: async (key) => values.get(key) ?? null, set: async (key, value) => { values.set(key, value); } };
+}
+
+function login(name) {
+  dom.window.document.cookie = 'md_user=' + (name || '') + (name ? '' : '; max-age=0');
+}
+
 const T = 1580000000000;
 
 function envelope(namespaces = {}, root = {}) {
@@ -87,4 +97,4 @@ const FULL = envelope({
   blacklist: { sourceName: 'ListeNoire_LaMer_GM', lastUpdate: T, list: [{ username: 'exemple_pseudo', createDate: T }] },
 });
 
-module.exports = { inspector, HASH, dom, inbox, forum, envelope, FULL, LOGGED_OUT, editForm, thread, T };
+module.exports = { memoryStore, login, inspector, HASH, dom, inbox, forum, envelope, FULL, LOGGED_OUT, editForm, thread, T };
