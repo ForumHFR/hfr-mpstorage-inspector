@@ -236,9 +236,39 @@ test('backup comparison in the panel: wiped data shows up, nothing is sent', asy
     await new Promise((resolve) => setImmediate(resolve));
     return input.closest('details').querySelector('[role=status]').textContent;
   };
-  assert.match(await load('{"data":'), /pas une sauvegarde/);
+  assert.match(await load('{"data":'), /pas une sauvegarde lisible/);
   assert.match(await load(JSON.stringify(FULL)), /mpFlags · clé disparue.*disparuMP 100001, page 3.*blacklist · clé disparue.*exemple_pseudo/);
   assert.match(await load(JSON.stringify(wiped)), /Aucune différence/);
+  assert.equal(calls.length, sent);
+  inspector.getPanel().close();
+});
+
+test('copies in the panel: switched on, compared and deleted without new requests', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const store = memoryStore();
+  await store.set('copies:alice', JSON.stringify([{ post: 1, at: 1, text: JSON.stringify(FULL) }]));
+  const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(envelope({ blacklist: FULL.data[0].blacklist })) } });
+  await inspector.openPanel({ delay: 0, store });
+  const root = inspector.getPanel().host.shadowRoot;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const section = () => [...root.querySelectorAll('section')].find((s) => s.textContent.startsWith('Copies locales'));
+  const click = async (label, index = 0) => {
+    [...section().querySelectorAll('button')].filter((b) => b.textContent === label)[index].click();
+    await settle();
+  };
+  const sent = calls.length;
+  await click('Comparer');
+  assert.match(section().textContent, /mpFlags · clé disparue/);
+  root.querySelector('.options input[type=checkbox]').click();
+  await settle();
+  assert.equal(section().querySelectorAll('tbody tr').length >= 2, true);
+  assert.match(section().textContent, /identique à maintenant/);
+  assert.equal(JSON.parse(store.values.get('copies:alice')).length, 2);
+  await click('Supprimer', 1);
+  await click('Supprimer');
+  assert.equal(section(), undefined);
+  assert.equal(store.values.get('copies:alice'), null);
   assert.equal(calls.length, sent);
   inspector.getPanel().close();
 });

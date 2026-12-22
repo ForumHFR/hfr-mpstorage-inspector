@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.6.0
+// @version      0.7.0
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.7.0 - Copies locales du stockage, en option, et conseils pour chaque probleme
 //   0.6.0 - Comparaison avec une sauvegarde, vues des marque-pages, super-favoris et reglages HFR4K
 //   0.5.0 - Options dans l'inspecteur, plus dans le menu de l'extension
 //   0.4.0 - S'affiche dans la page (ou par-dessus, au choix), avec les couleurs du forum
@@ -32,7 +33,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.6.0';
+  const VERSION = '0.7.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -397,7 +398,7 @@
 
   function health(text, parsed, now = Date.now()) {
     const findings = [];
-    const add = (level, message) => findings.push({ level, message });
+    const add = (level, message, advice) => findings.push({ level, message, ...(advice && { advice }) });
     const size = utf8Size(text);
 
     if (parsed.ok) add('ok', 'JSON valide.');
@@ -413,7 +414,9 @@
 
     const value = parsed.ok ? parsed.value : null;
     if (!libraryAccepts(value)) {
-      add('bad', 'Remise à zéro imminente : la bibliothèque MPStorage refuse ce document, et le prochain script qui le lit l\'écrasera par un document vide. Sauvegardez le texte brut.');
+      add('bad', 'Remise à zéro imminente : la bibliothèque MPStorage refuse ce document, et le prochain script qui le lit l\'écrasera par un document vide.', parsed.blank
+        ? 'il n\'y a plus rien à sauver ici. Cherchez une copie locale, ou un texte brut téléchargé plus tôt.'
+        : 'téléchargez le texte brut maintenant, puis désactivez vos scripts MPStorage avant de rouvrir une page du forum.');
       if (!parsed.ok) return findings;
     } else {
       add('ok', 'Accepté par la bibliothèque MPStorage : pas de remise à zéro.');
@@ -434,7 +437,8 @@
 
     const state = signature(value);
     if (state === 'new') add('info', 'Document neuf : créé par la bibliothèque, jamais utilisé par un script.');
-    if (state === 'reset') add('warn', 'Ce document a été remis à zéro par la bibliothèque, et rien n\'y a été écrit depuis.');
+    if (state === 'reset') add('warn', 'Ce document a été remis à zéro par la bibliothèque, et rien n\'y a été écrit depuis.',
+      'si vous avez une copie locale ou un texte brut téléchargé plus tôt, comparez-le pour voir ce qui a disparu.');
 
     add('info', 'Dernière écriture : ' + describeStamp(value) + '.');
     if (entry) add('info', 'Entrée 0.1 : ' + describeStamp(entry) + '.');
@@ -442,7 +446,8 @@
     const days = isObject(flags) ? ageInDays(flags.lastUpdate, now) : null;
     if (days !== null && days >= STALE_AFTER_DAYS) {
       add('warn', 'Les positions de lecture des DT n\'ont pas été mises à jour depuis le ' + formatDate(flags.lastUpdate)
-        + ' (' + formatAge(days) + '). Si vous lisez encore des DT, plus aucun de vos outils ne les partage ici.');
+        + ' (' + formatAge(days) + '). Si vous lisez encore des DT, plus aucun de vos outils ne les partage ici.',
+      'DTCloud et HFR4K savent partager ces positions, Multi MP non. Dans Redface 2, c\'est l\'option « Sync DT en écriture (expérimental) », désactivée au départ.');
     }
     return findings;
   }
@@ -858,6 +863,55 @@
   }
 
   // =====================================================================
+  // LOCAL COPIES of the storage, per account. Off until the user asks for them.
+  // =====================================================================
+
+  const COPIES_PER_MESSAGE = 10;
+
+  /** A copy worth keeping whatever happens next: readable, and used by at least one script. */
+  function isGoodCopy({ text }) {
+    const parsed = parseEnvelope(text);
+    return parsed.ok && libraryAccepts(parsed.value) && signature(parsed.value) === 'used';
+  }
+
+  /** Newest first. Unchanged content adds nothing; broken documents never push out the last good copy. */
+  function addCopy(copies, copy) {
+    const own = copies.filter(({ post }) => post === copy.post);
+    if (own.length && own[0].text === copy.text) return copies;
+    const kept = [copy, ...own];
+    if (kept.length > COPIES_PER_MESSAGE) {
+      const lastGood = kept.find(isGoodCopy);
+      const dropped = kept[kept.length - 1] === lastGood ? kept[kept.length - 2] : kept[kept.length - 1];
+      kept.splice(kept.indexOf(dropped), 1);
+    }
+    return [...kept, ...copies.filter(({ post }) => post !== copy.post)].sort((a, b) => b.at - a.at);
+  }
+
+  function copiesKey(key) {
+    return key.replace(/^inbox:/, 'copies:');
+  }
+
+  async function readCopies(store, key) {
+    const copies = JSON.parse(await store.get(copiesKey(key)) || '[]');
+    return Array.isArray(copies) ? copies.filter((copy) => isObject(copy) && typeof copy.text === 'string') : [];
+  }
+
+  async function writeCopies(store, key, copies) {
+    await store.set(copiesKey(key), copies.length ? JSON.stringify(copies) : null);
+  }
+
+  /** The account's copies, after adding the current documents when the option is on. */
+  async function updateCopies(store, key, storages, now = Date.now()) {
+    const before = await readCopies(store, key);
+    if (await store.get('keep-copies') !== true) return before;
+    const after = storages
+      .filter(({ text }) => text !== undefined)
+      .reduce((copies, { row, text }) => addCopy(copies, { post: row.id, at: now, text }), before);
+    if (after !== before) await writeCopies(store, key, after);
+    return after;
+  }
+
+  // =====================================================================
   // FULL RUN
   // =====================================================================
 
@@ -897,7 +951,21 @@
       // Same account at both ends of the run, or the result belongs to nobody in particular.
       if (key && key === memoryKey()) await rememberScan(store, key, scan, threads, Date.now());
     }
+    let copies = [];
+    let copiesError = false;
+    const account = key && key === memoryKey() ? key : null;
+    if (account) {
+      try {
+        copies = await updateCopies(store, account, storages);
+      } catch (error) {
+        console.warn('[MPStorage Inspector] copies locales indisponibles', error);
+        copiesError = true;
+      }
+    }
     return {
+      account,
+      copies,
+      copiesError,
       scan,
       threads,
       scannedAt: memory ? memory.savedAt : null,
@@ -926,6 +994,8 @@
     details.view { margin:12px 0; } details.view > summary { font-weight:600; } input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:3px 8px; margin:4px 0; }
     textarea { box-sizing:border-box; width:100%; font:12px/1.5 ui-monospace, monospace; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:6px 8px; }
     .color { display:inline-block; margin-right:12px; } .swatch { display:inline-block; width:12px; height:12px; margin-right:4px; border:1px solid var(--line); vertical-align:-1px; }
+    td .actions { margin:0; }
+    .advice { display:block; color:var(--dim); }
     .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
     fieldset { border:0; margin:0; padding:0; } legend { font-weight:600; padding:0; } label { display:block; cursor:pointer; }
     .actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; } .dim { color:var(--dim); } a { color:var(--link); }
@@ -1002,8 +1072,9 @@
   const LEVELS = { ok: 'OK', info: 'Info', warn: 'Attention', bad: 'Grave' };
   const SIGNATURES = { new: 'neuf, jamais utilisé', reset: 'remis à zéro', used: 'utilisé', unknown: 'indéterminé' };
 
-  function finding(level, message) {
-    return h('li', { class: 'finding ' + level }, h('b', {}, LEVELS[level]), h('span', {}, message));
+  function finding(level, message, advice) {
+    return h('li', { class: 'finding ' + level }, h('b', {}, LEVELS[level]),
+      h('span', {}, message, advice ? h('span', { class: 'advice' }, 'Conseil : ' + advice) : null));
   }
 
   function table(headers, rows) {
@@ -1158,6 +1229,44 @@
     });
   }
 
+  function compareWithBackup(backup, storage, threads) {
+    const before = backup.ok ? v01Entry(backup.value) : null;
+    if (!before) return [h('p', {}, 'Ce document n\'est pas une sauvegarde lisible de MPStorage 0.1.')];
+    return [
+      h('p', {}, 'Sauvegarde : ' + describeStamp(backup.value) + '. Maintenant : ' + describeStamp(storage.value) + '.'),
+      ...renderDifferences(diffEntries(before, storage.entry || {}), threads)];
+  }
+
+  /** `change` receives the copies to keep. */
+  function renderCopies(report, threads, change) {
+    const { copies, storages, copiesError } = report;
+    if (copiesError) return h('section', {}, h('ul', {}, finding('warn', 'Les copies locales n\'ont pas pu être lues ou enregistrées.')));
+    if (!copies.length) return null;
+    const result = h('div', { role: 'status' });
+    const section = h('section', {}, h('h2', {}, 'Copies locales'));
+    const readable = storages.filter((storage) => storage.parsed && storage.parsed.ok);
+    const rows = copies.map((copy) => {
+      const parsed = parseEnvelope(copy.text);
+      const target = readable.find((storage) => storage.row.id === copy.post) || readable[0];
+      const current = storages.some((storage) => storage.row.id === copy.post && storage.text === copy.text);
+      const day = new Date(copy.at).toISOString().slice(0, 10);
+      const button = (label, onclick) => h('button', { type: 'button', onclick }, label);
+      return [
+        formatDate(copy.at) || 'date illisible', 'MP\u00a0' + copy.post,
+        (parsed.ok ? SIGNATURES[signature(parsed.value)] : 'illisible') + (current ? ', identique à maintenant' : ''),
+        formatSize(utf8Size(copy.text)),
+        h('div', { class: 'actions' },
+          target && parsed.ok && !current ? button('Comparer', () => result.replaceChildren(
+            h('h3', {}, 'Copie du ' + formatDate(copy.at)), ...compareWithBackup(parsed, target, threads))) : null,
+          button('Télécharger', () => download('mpstorage-' + copy.post + '-' + day + '.json', copy.text, section)),
+          button('Supprimer', () => change(copies.filter((other) => other !== copy))))];
+    });
+    section.append(
+      h('p', { class: 'dim' }, 'Enregistrées dans l\'extension, sur ce navigateur seulement. Elles contiennent des données personnelles.'),
+      table(['Date', 'MP', 'État', 'Taille', ''], rows), result);
+    return section;
+  }
+
   function renderBackupComparison(storage, threads) {
     const result = h('div', { role: 'status' });
     const input = h('input', { type: 'file', accept: '.json,application/json,text/plain', 'aria-label': 'Fichier de sauvegarde' });
@@ -1172,14 +1281,7 @@
         say('Ce fichier n\'a pas pu être lu.');
         return;
       }
-      const before = backup.ok ? v01Entry(backup.value) : null;
-      if (!before) {
-        say('Ce fichier n\'est pas une sauvegarde de MPStorage 0.1.');
-        return;
-      }
-      result.replaceChildren(
-        h('p', {}, 'Sauvegarde : ' + describeStamp(backup.value) + '. Maintenant : ' + describeStamp(storage.value) + '.'),
-        ...renderDifferences(diffEntries(before, storage.entry || {}), threads));
+      result.replaceChildren(...compareWithBackup(backup, storage, threads));
     });
     return h('details', { class: 'view' }, h('summary', {}, 'Comparer avec une sauvegarde'),
       h('p', {}, 'Choisissez un fichier obtenu avec « Télécharger le texte brut ». Il est lu dans votre navigateur et n\'est ni envoyé ni enregistré.'),
@@ -1212,11 +1314,13 @@
     }
     if (!scan.complete) {
       const missing = scan.failed.length ? ' Pages non lues : ' + scan.failed.join(', ') + '.' : '';
-      list.push(finding('warn', 'Parcours incomplet' + (scan.stopped ? ', ' + scan.stopped : '') + '.' + missing + ' Un MP de stockage peut s\'y trouver.'));
+      list.push(finding('warn', 'Parcours incomplet' + (scan.stopped ? ', ' + scan.stopped : '') + '.' + missing + ' Un MP de stockage peut s\'y trouver.', 'reparcourez la boîte dans quelques minutes.'));
     }
     if (!storages.length && scan.complete) list.push(finding('info', 'Aucun MP de stockage : aucun script MPStorage n\'a servi sur ce compte, ou le MP a été supprimé.'));
-    if (storages.length > 1) list.push(finding('warn', 'Le stockage est en double. Chaque script garde en mémoire le MP qu\'il a trouvé la première fois : deux scripts peuvent donc écrire dans deux MP différents.'));
-    if (storages.length && !picks.library) list.push(finding('bad', 'La bibliothèque MPStorage ne trouverait aucun MP de stockage : un script nouvellement installé en créerait un autre.'));
+    if (storages.length > 1) list.push(finding('warn', 'Le stockage est en double. Chaque script garde en mémoire le MP qu\'il a trouvé la première fois : deux scripts peuvent donc écrire dans deux MP différents.',
+      'ne supprimez rien tout de suite. Téléchargez le texte brut de chaque MP, puis regardez ci-dessous lequel est utilisé et mis à jour.'));
+    if (storages.length && !picks.library) list.push(finding('bad', 'La bibliothèque MPStorage ne trouverait aucun MP de stockage : un script nouvellement installé en créerait un autre.',
+      'n\'installez pas de nouveau script MPStorage pour l\'instant.'));
     if (picks.library && picks.redface2 && picks.library.id !== picks.redface2.id) {
       list.push(finding('warn', 'Les scripts et Redface 2 ne choisiraient pas le même MP.'));
     }
@@ -1260,9 +1364,10 @@
     const { row, text } = storage;
     const section = h('section', {}, h('h2', {}, threadLink(row)),
       h('p', { class: 'dim' }, 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
-    const findings = (storage.findings || []).map((item) => finding(item.level, item.message));
+    const findings = (storage.findings || []).map((item) => finding(item.level, item.message, item.advice));
     if (storage.error) findings.push(finding('bad', storage.error));
-    if (storage.blindSpot) findings.push(finding('warn', 'Invisible pour la bibliothèque MPStorage : ' + storage.blindSpot + '.'));
+    if (storage.blindSpot) findings.push(finding('warn', 'Invisible pour la bibliothèque MPStorage : ' + storage.blindSpot + '.',
+      'un script déjà installé peut continuer à l\'utiliser. Un script installé maintenant risque d\'en créer un second.'));
     if (row.correspondent.toLowerCase() !== STORAGE_RECIPIENT) {
       findings.push(finding('warn', 'Le correspondant n\'est pas MultiMP : ce MP n\'a pas été créé par la bibliothèque.'));
     }
@@ -1377,7 +1482,19 @@
 
   let panel = null;
 
-  function renderOptions(store) {
+  function renderOptions(store, refreshCopies) {
+    const copying = h('input', { type: 'checkbox' });
+    store.get('keep-copies').then((value) => { copying.checked = value === true; }, () => {});
+    copying.addEventListener('change', async () => {
+      try {
+        await store.set('keep-copies', copying.checked);
+        await refreshCopies();
+        status.textContent = copying.checked ? '' : 'Les copies déjà faites sont gardées : supprimez-les en bas de l\'inspecteur si vous n\'en voulez plus.';
+      } catch (error) {
+        console.warn('[MPStorage Inspector] option des copies non appliquée', error);
+        status.textContent = 'Ce choix n\'a pas pu être appliqué.';
+      }
+    });
     const status = h('span', { class: 'dim', role: 'status' });
     const group = (name, legend, choices, current, apply) => h('fieldset', {}, h('legend', {}, legend),
       choices.map(([value, label]) => {
@@ -1402,6 +1519,9 @@
         ['hidden', 'Masqué (ouverture par le menu de l\'extension)'],
       ], buttonPlace, setPlace),
       group('display', 'Affichage', [['page', 'Dans la page'], ['overlay', 'Par-dessus la page']], display, setDisplay),
+      h('fieldset', {}, h('legend', {}, 'Copies locales'),
+        h('label', {}, copying, ' Garder une copie du stockage à chaque changement'),
+        h('div', { class: 'dim' }, 'Les ' + COPIES_PER_MESSAGE + ' dernières, sur ce navigateur, à l\'ouverture de l\'inspecteur.')),
       status);
   }
 
@@ -1431,7 +1551,31 @@
       // Inside the page, Escape may be meant for something else, such as a reply being written.
       if (event.key === 'Escape' && (!inPage || document.activeElement === host)) close();
     };
+    const store = options.store || extensionStore;
+    let shown = null;
+    const show = (report) => {
+      shown = report;
+      const titles = { ...Object.fromEntries(report.scan.rows.map((row) => [row.id, row.subject])), ...report.threads };
+      const copies = renderCopies(report, titles, async (kept) => {
+        try {
+          await writeCopies(store, report.account, kept);
+          if (shown === report) show({ ...report, copies: kept });
+        } catch (error) {
+          console.warn('[MPStorage Inspector] copies locales non modifiées', error);
+          if (shown === report) show({ ...report, copiesError: true });
+        }
+      });
+      main.replaceChildren(...renderSummary(report), ...report.storages.map((storage) => renderStorage(storage, titles)), ...(copies ? [copies] : []));
+    };
+    /** Applies the option to what is on screen, without reading the forum again. */
+    const refreshCopies = async () => {
+      const report = shown;
+      if (!report || !report.account) return;
+      const copies = await updateCopies(store, report.account, report.storages);
+      if (shown === report) show({ ...report, copies });
+    };
     const run = async (rescan) => {
+      shown = null;
       if (controller) controller.abort();
       const current = controller = new AbortController();
       const progress = h('p', { role: 'status' }, 'Lecture…');
@@ -1444,8 +1588,7 @@
           onProgress: (page, last) => { progress.textContent = 'Lecture de la boîte de MP, page ' + page + (last > page ? ' sur ' + last + ' ou plus' : '') + '…'; },
         });
         if (current.signal.aborted) return;
-        const titles = Object.fromEntries(report.scan.rows.map((row) => [row.id, row.subject]));
-        main.replaceChildren(...renderSummary(report), ...report.storages.map((storage) => renderStorage(storage, { ...titles, ...report.threads })));
+        show(report);
       } catch (error) {
         if (current.signal.aborted) return;
         if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
@@ -1454,7 +1597,7 @@
     };
 
     const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(true); } }, 'Reparcourir la boîte');
-    const settings = renderOptions(options.store || extensionStore);
+    const settings = renderOptions(store, refreshCopies);
     const settingsButton = h('button', {
       type: 'button',
       'aria-expanded': 'false',
@@ -1594,7 +1737,7 @@
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, addCopy, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
     };
     return;
   }

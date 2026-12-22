@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 — 2026-12-22
+
+- Copies locales du stockage à chaque changement, en option, désactivée au départ : comparaison, téléchargement et suppression (#14)
+- Un conseil accompagne les problèmes qui demandent une action (#15)
+
 ## 0.6.0 — 2026-12-21
 
 - Comparaison avec une sauvegarde : ce qui a été ajouté, modifié ou perdu, clé par clé (#7)

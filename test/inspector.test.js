@@ -352,6 +352,59 @@ test('backup comparison: items added, moved and lost', () => {
   assert.deepEqual(inspector.diffEntries(before, {}).map((r) => r.state), ['removed', 'removed']); // a wiped storage
 });
 
+// ---------------------------------------------------------------- local copies
+
+test('copies: only on change, ten per message, last good one protected', () => {
+  const good = JSON.stringify(FULL);
+  let copies = inspector.addCopy([], { post: 1, at: 1, text: good });
+  assert.equal(inspector.addCopy(copies, { post: 1, at: 2, text: good }), copies);
+  copies = inspector.addCopy(copies, { post: 2, at: 3, text: good });
+  for (let at = 4; at < 30; at++) copies = inspector.addCopy(copies, { post: 1, at, text: 'broken' + at });
+  const own = copies.filter((c) => c.post === 1);
+  assert.equal(own.length, 10);
+  assert.deepEqual([own[0].at, own[9].at], [29, 1]); // the good copy outlives 26 broken ones
+  assert.equal(copies.filter((c) => c.post === 2).length, 1);
+  assert.deepEqual(copies.map((c) => c.at), copies.map((c) => c.at).sort((a, b) => b - a));
+
+  const versions = Array.from({ length: 12 }, (_, i) => JSON.stringify(envelope({ x: i })));
+  const all = versions.reduce((list, text, at) => inspector.addCopy(list, { post: 1, at, text }), []);
+  assert.deepEqual(all.map((c) => c.at), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
+});
+
+test('copies are off by default, kept per account, and survive a failing store', async (t) => {
+  t.after(() => login(null));
+  const store = memoryStore();
+  const read = async () => {
+    forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(FULL) } });
+    return inspector.inspect({ delay: 0, store });
+  };
+  login('Alice');
+  assert.equal((await read()).copies.length, 0);
+  assert.ok(![...store.values.values()].join().includes('exemple_pseudo'));
+  await store.set('keep-copies', true);
+  assert.equal((await read()).copies.length, 1);
+  assert.equal((await read()).copies.length, 1);
+  await store.set('keep-copies', false);
+  assert.equal((await read()).copies.length, 1); // still there to be downloaded or deleted
+  login('Bob');
+  assert.equal((await read()).copies.length, 0);
+
+  t.mock.method(console, 'warn', () => {});
+  await store.set('copies:bob', '{broken');
+  const report = await read();
+  assert.equal(report.copiesError, true);
+  assert.equal(report.storages.length, 1);
+  assert.equal(store.values.get('copies:bob'), '{broken'); // never overwritten when unreadable
+});
+
+test('serious problems come with advice', () => {
+  const advice = (text) => healthOf(text).findings.filter((f) => f.advice).map((f) => f.advice).join();
+  assert.match(advice('{"data":'), /téléchargez le texte brut/i);
+  assert.match(advice(''), /plus rien à sauver/);
+  assert.match(advice(JSON.stringify(envelope({}, { sourceName: undefined }))), /comparez-le/);
+  assert.match(advice(JSON.stringify(FULL)), /DTCloud et HFR4K/);
+});
+
 // ---------------------------------------------------------------- structure export
 
 test('the structure export carries no user data', () => {
