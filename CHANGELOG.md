@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.2 — 2026-12-22
+
+- Bouton « ↓ Sauvegarder » à côté du titre de chaque MP de stockage (#20)
+
 ## 0.7.1 — 2026-12-22
 
 - Stockage en double : le dernier MP modifié et les MP sans données sont signalés, avec les étapes pour trouver le bon (#19)

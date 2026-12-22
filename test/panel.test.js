@@ -184,6 +184,27 @@ test('duplicates are compared, with who picks which', async () => {
   close();
 });
 
+test('each message has its own backup buttons, broken documents included', async (t) => {
+  const texts = { 1: JSON.stringify(FULL), 2: '{"data": é' };
+  const { root, close } = await open({ inboxPages: [inbox([{ id: 1, subject: HASH }, { id: 2, subject: HASH }])], docs: texts });
+  const blobs = [];
+  const names = [];
+  t.mock.method(URL, 'createObjectURL', (blob) => { blobs.push(blob); return 'blob:test'; });
+  t.mock.method(URL, 'revokeObjectURL', () => {});
+  const onClick = (event) => {
+    if (event.target.download) { names.push(event.target.download); event.preventDefault(); }
+  };
+  root.addEventListener('click', onClick);
+  for (const section of root.querySelectorAll('section')) {
+    const buttons = [...section.querySelectorAll('button')].filter((b) => b.textContent.startsWith('↓'));
+    assert.deepEqual(buttons.map((b) => b.textContent), ['↓ Sauvegarder', '↓ Télécharger le texte brut']);
+    buttons.forEach((b) => b.click());
+  }
+  assert.deepEqual(await Promise.all(blobs.map((blob) => blob.text())), [texts[1], texts[1], texts[2], texts[2]]);
+  assert.deepEqual(names.map((name) => name.split('-')[1]), ['1', '1', '2', '2']);
+  close();
+});
+
 test('the structure is previewed before any export', async () => {
   const { root, close } = await open({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(FULL) } });
   [...root.querySelectorAll('button')].find((b) => b.textContent.startsWith('Voir la structure')).click();

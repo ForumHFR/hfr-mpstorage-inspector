@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.7.1
+// @version      0.7.2
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.7.2 - Bouton Sauvegarder a cote du titre de chaque MP de stockage
 //   0.7.1 - Aide a trouver le bon MP quand le stockage est en double
 //   0.7.0 - Copies locales du stockage, en option, et conseils pour chaque probleme
 //   0.6.0 - Comparaison avec une sauvegarde, vues des marque-pages, super-favoris et reglages HFR4K
@@ -34,7 +35,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.7.1';
+  const VERSION = '0.7.2';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -1007,6 +1008,7 @@
     .color { display:inline-block; margin-right:12px; } .swatch { display:inline-block; width:12px; height:12px; margin-right:4px; border:1px solid var(--line); vertical-align:-1px; }
     td .actions { margin:0; }
     ol { margin:4px 0; padding-left:22px; }
+    .title { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; } .title h2 { margin:0; }
     .advice { display:block; color:var(--dim); }
     .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
     fieldset { border:0; margin:0; padding:0; } legend { font-weight:600; padding:0; } label { display:block; cursor:pointer; }
@@ -1296,7 +1298,7 @@
       result.replaceChildren(...compareWithBackup(backup, storage, threads));
     });
     return h('details', { class: 'view' }, h('summary', {}, 'Comparer avec une sauvegarde'),
-      h('p', {}, 'Choisissez un fichier obtenu avec « Télécharger le texte brut ». Il est lu dans votre navigateur et n\'est ni envoyé ni enregistré.'),
+      h('p', {}, 'Choisissez un fichier obtenu avec « Sauvegarder » ou « Télécharger le texte brut ». Il est lu dans votre navigateur et n\'est ni envoyé ni enregistré.'),
       input, result);
   }
 
@@ -1354,7 +1356,7 @@
       h('p', { class: 'dim' }, '« Choisi par » : le MP que chacun prendrait en cherchant maintenant. Le MP déjà gardé en mémoire par un script n\'est pas visible d\'ici.'),
       h('h3', {}, 'Trouver le bon MP'),
       h('ol', {},
-        h('li', {}, 'Téléchargez le texte brut de chaque MP, plus bas dans l\'inspecteur.'),
+        h('li', {}, 'Sauvegardez chaque MP, avec le bouton à côté de son titre.'),
         h('li', {}, 'Changez un réglage dans le script concerné, puis rouvrez l\'inspecteur. Le MP dont la dernière écriture a changé est celui que ce script utilise sur ce navigateur.'),
         h('li', {}, 'Refaites l\'essai avec vos autres scripts et sur vos autres postes : ils peuvent utiliser un autre MP, même si ce n\'est pas le plus récent.'),
         h('li', {}, 'Vérifiez que les MP restants ne contiennent rien d\'utile, puis supprimez-les.'),
@@ -1383,7 +1385,13 @@
 
   function renderStorage(storage, threads) {
     const { row, text } = storage;
-    const section = h('section', {}, h('h2', {}, threadLink(row)),
+    const section = h('section');
+    const save = () => download('mpstorage-' + row.id + '-' + new Date().toISOString().slice(0, 10) + '.json', text, section);
+    // Offered for broken documents too: that is when a backup matters most.
+    section.append(
+      h('div', { class: 'title' }, h('h2', {}, threadLink(row)), text === undefined ? null : h('button', {
+        type: 'button', onclick: save, title: 'Télécharger le texte brut de ce MP. Il contient des données personnelles : ne le publiez pas.',
+      }, '↓ Sauvegarder')),
       h('p', { class: 'dim' }, 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
     const findings = (storage.findings || []).map((item) => finding(item.level, item.message, item.advice));
     if (storage.error) findings.push(finding('bad', storage.error));
@@ -1413,12 +1421,11 @@
     if (storage.parsed.ok) section.append(renderBackupComparison(storage, threads));
     const status = h('span', { class: 'dim', role: 'status' });
     const structure = h('div');
-    const day = new Date().toISOString().slice(0, 10);
     section.append(
       h('details', {}, h('summary', {}, 'Texte brut'), h('pre', { tabindex: '0' }, text)),
       h('div', { class: 'actions' },
         h('button', { type: 'button', onclick: () => copy(text, status) }, 'Copier le texte brut'),
-        h('button', { type: 'button', onclick: () => download('mpstorage-' + row.id + '-' + day + '.json', text, section) }, 'Télécharger le texte brut'),
+        h('button', { type: 'button', onclick: save, title: 'Sauvegarde du MPStorage' }, '↓ Télécharger le texte brut'),
         storage.parsed.ok ? h('button', { type: 'button', onclick: () => renderStructure(storage, structure) }, 'Voir la structure à partager') : null,
         status),
       h('p', { class: 'dim' }, 'Le texte brut contient des données personnelles (pseudos, MP, sujets) : ne le publiez pas.'),
