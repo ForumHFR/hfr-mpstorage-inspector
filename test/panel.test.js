@@ -178,6 +178,8 @@ test('duplicates are compared, with who picks which', async () => {
   });
   const cells = [...root.querySelector('table').querySelectorAll('tbody tr')].map((tr) => tr.lastChild.textContent);
   assert.deepEqual(cells, ['Redface 2', 'scripts']);
+  assert.match(root.querySelector('table').textContent, /la plus récente/);
+  assert.equal(root.querySelectorAll('ol li').length, 5);
   assert.equal(root.querySelectorAll('section').length, 2);
   close();
 });

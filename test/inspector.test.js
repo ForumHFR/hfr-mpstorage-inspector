@@ -406,6 +406,15 @@ test('positions written by Redface 2: relative link, right writer, right advice'
   assert.match(healthOf(JSON.stringify(doc)).findings.map((f) => f.advice || '').join(), /Redface 2 qui les a partagées/);
 });
 
+test('duplicates: empty ones, and the last written among those with data', () => {
+  const storage = (id, doc) => ({ row: { id }, value: doc, entry: doc && doc.data[0] });
+  const used = (lastUpdate) => envelope({ egoPost: { active: true } }, { lastUpdate });
+  const sort = (...list) => inspector.sortDuplicates(list);
+  assert.deepEqual(sort(storage(1, envelope({}, { lastUpdate: T + 9 })), storage(2, used(T)), storage(3, used(T + 1)), storage(4, null)), { empty: [1], latest: 3 });
+  assert.equal(sort(storage(1, used(T)), storage(2, used(T))).latest, null); // a tie proves nothing
+  assert.equal(sort(storage(1, used('hier')), storage(2, null)).latest, null);
+});
+
 test('serious problems come with advice', () => {
   const advice = (text) => healthOf(text).findings.filter((f) => f.advice).map((f) => f.advice).join();
   assert.match(advice('{"data":'), /téléchargez le texte brut/i);

@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.7.0
+// @version      0.7.1
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.7.1 - Aide a trouver le bon MP quand le stockage est en double
 //   0.7.0 - Copies locales du stockage, en option, et conseils pour chaque probleme
 //   0.6.0 - Comparaison avec une sauvegarde, vues des marque-pages, super-favoris et reglages HFR4K
 //   0.5.0 - Options dans l'inspecteur, plus dans le menu de l'extension
@@ -33,7 +34,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.7.0';
+  const VERSION = '0.7.1';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -388,6 +389,15 @@
 
   function plural(count, one, many) {
     return count + ' ' + (count > 1 ? many || one + 's' : one);
+  }
+
+  /** Among duplicates: the ones without any script data, and the last one written among the others. */
+  function sortDuplicates(storages) {
+    const empty = storages.filter(({ entry }) => entry && !namespaceKeys(entry).length).map(({ row }) => row.id);
+    const dated = storages.filter(({ entry, value }) => entry && namespaceKeys(entry).length && formatDate(value.lastUpdate));
+    const last = Math.max(...dated.map(({ value }) => value.lastUpdate));
+    const latest = dated.filter(({ value }) => value.lastUpdate === last);
+    return { empty, latest: latest.length === 1 ? latest[0].row.id : null };
   }
 
   function describeStamp(holder) {
@@ -996,6 +1006,7 @@
     textarea { box-sizing:border-box; width:100%; font:12px/1.5 ui-monospace, monospace; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:6px 8px; }
     .color { display:inline-block; margin-right:12px; } .swatch { display:inline-block; width:12px; height:12px; margin-right:4px; border:1px solid var(--line); vertical-align:-1px; }
     td .actions { margin:0; }
+    ol { margin:4px 0; padding-left:22px; }
     .advice { display:block; color:var(--dim); }
     .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
     fieldset { border:0; margin:0; padding:0; } legend { font-weight:600; padding:0; } label { display:block; cursor:pointer; }
@@ -1319,7 +1330,7 @@
     }
     if (!storages.length && scan.complete) list.push(finding('info', 'Aucun MP de stockage : aucun script MPStorage n\'a servi sur ce compte, ou le MP a été supprimé.'));
     if (storages.length > 1) list.push(finding('warn', 'Le stockage est en double. Chaque script garde en mémoire le MP qu\'il a trouvé la première fois : deux scripts peuvent donc écrire dans deux MP différents.',
-      'ne supprimez rien tout de suite. Téléchargez le texte brut de chaque MP, puis regardez ci-dessous lequel est utilisé et mis à jour.'));
+      'ne supprimez rien tout de suite, suivez les étapes sous le tableau.'));
     if (storages.length && !picks.library) list.push(finding('bad', 'La bibliothèque MPStorage ne trouverait aucun MP de stockage : un script nouvellement installé en créerait un autre.',
       'n\'installez pas de nouveau script MPStorage pour l\'instant.'));
     if (picks.library && picks.redface2 && picks.library.id !== picks.redface2.id) {
@@ -1328,18 +1339,27 @@
     if (list.length) nodes.push(h('ul', {}, list));
 
     if (storages.length > 1) {
+      const { empty, latest } = sortDuplicates(storages);
       nodes.push(h('h3', {}, 'Comparaison des doublons'), table(
         ['MP', 'Page', 'Dernier message', 'État', 'Taille', 'Dernière écriture', 'Clés', 'Choisi par'],
         storages.map(({ row, text, value, signature: state, inventory: keys }) => [
           threadLink(row), String(row.page), row.date,
-          text === undefined ? 'illisible' : SIGNATURES[state],
+          text === undefined ? 'illisible' : SIGNATURES[state] + (state !== 'new' && empty.includes(row.id) ? ', aucune donnée de script' : ''),
           text === undefined ? '' : formatSize(utf8Size(text)),
-          isObject(value) ? describeStamp(value) : '',
+          h('span', {}, isObject(value) ? describeStamp(value) : '', row.id === latest ? h('b', {}, ' · la plus récente') : null),
           keys ? keys.map((item) => item.key).join(', ') || 'aucune' : '',
           [picks.library && picks.library.id === row.id ? 'scripts' : null,
             picks.redface2 && picks.redface2.id === row.id ? 'Redface 2' : null].filter(Boolean).join(', '),
         ])),
-      h('p', { class: 'dim' }, '« Choisi par » : le MP que chacun prendrait en cherchant maintenant. Le MP déjà gardé en mémoire par un script n\'est pas visible d\'ici.'));
+      h('p', { class: 'dim' }, '« Choisi par » : le MP que chacun prendrait en cherchant maintenant. Le MP déjà gardé en mémoire par un script n\'est pas visible d\'ici.'),
+      h('h3', {}, 'Trouver le bon MP'),
+      h('ol', {},
+        h('li', {}, 'Téléchargez le texte brut de chaque MP, plus bas dans l\'inspecteur.'),
+        h('li', {}, 'Changez un réglage dans le script concerné, puis rouvrez l\'inspecteur. Le MP dont la dernière écriture a changé est celui que ce script utilise sur ce navigateur.'),
+        h('li', {}, 'Refaites l\'essai avec vos autres scripts et sur vos autres postes : ils peuvent utiliser un autre MP, même si ce n\'est pas le plus récent.'),
+        h('li', {}, 'Vérifiez que les MP restants ne contiennent rien d\'utile, puis supprimez-les.'),
+        h('li', {}, 'Si un script utilisait un MP supprimé, désinstallez-le puis réinstallez-le : il garde en mémoire le numéro de son MP.')),
+      h('p', { class: 'dim' }, 'Ne vous fiez pas à la date affichée dans la boîte de MP : elle ne change pas quand un script écrit dans le MP. Si aucune dernière écriture ne change, ne supprimez rien.'));
     }
     if (others.length) {
       nodes.push(h('h3', {}, 'Autres MP échangés avec MultiMP'),
@@ -1738,7 +1758,7 @@
     module.exports = {
       STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, addCopy, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, addCopy, sortDuplicates, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
     };
     return;
   }

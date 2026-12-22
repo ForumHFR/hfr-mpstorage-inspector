@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 — 2026-12-22
+
+- Stockage en double : le dernier MP modifié et les MP sans données sont signalés, avec les étapes pour trouver le bon (#19)
+
 ## 0.7.0 — 2026-12-22
 
 - Copies locales du stockage à chaque changement, en option, désactivée au départ : comparaison, téléchargement et suppression (#14)
