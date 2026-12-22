@@ -4,6 +4,7 @@
 
 - Copies locales du stockage à chaque changement, en option, désactivée au départ : comparaison, téléchargement et suppression (#14)
 - Un conseil accompagne les problèmes qui demandent une action (#15)
+- Correction : les positions écrites par Redface 2 étaient signalées à tort comme « le lien enregistré mène ailleurs », et attribuées à DTCloud
 
 ## 0.6.0 — 2026-12-21
 

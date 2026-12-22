@@ -56,7 +56,7 @@
   // Namespaces with a readable view have an entry in VIEWS.
   const HFR4K_ONLY = ['HFR4K'];
   const NAMESPACES = new Map([
-    ['mpFlags', { tools: ['DTCloud', 'HFR4K'], label: 'positions de lecture des DT', fields: ['post', 'page', 'p', 'href', 'uri', 'isDT'] }],
+    ['mpFlags', { tools: ['DTCloud', 'HFR4K', 'Redface 2'], label: 'positions de lecture des DT', fields: ['post', 'page', 'p', 'href', 'uri', 'isDT'] }],
     ['blacklist', { tools: ['ListeNoire LaMer', 'HFR4K'], label: 'liste noire', fields: ['username', 'createDate'] }],
     ['bookmarks', { tools: ['ClaudeMarks'], label: 'marque-pages', fields: ['numreponse', 'post', 'cat', 'author', 'label', 'createDate'] }],
     ['superFavs', {
@@ -447,7 +447,8 @@
     if (days !== null && days >= STALE_AFTER_DAYS) {
       add('warn', 'Les positions de lecture des DT n\'ont pas été mises à jour depuis le ' + formatDate(flags.lastUpdate)
         + ' (' + formatAge(days) + '). Si vous lisez encore des DT, plus aucun de vos outils ne les partage ici.',
-      'DTCloud et HFR4K savent partager ces positions, Multi MP non. Dans Redface 2, c\'est l\'option « Sync DT en écriture (expérimental) », désactivée au départ.');
+      (flags.sourceName === 'Redface2' ? 'c\'est Redface 2 qui les a partagées en dernier, vérifiez que son option est toujours active. ' : '')
+      + 'DTCloud et HFR4K savent partager ces positions, Multi MP non. Dans Redface 2, c\'est l\'option « Sync DT en écriture (expérimental) », désactivée au départ.');
     }
     return findings;
   }
@@ -489,7 +490,7 @@
   function linkDisagrees(uri, id, page, message) {
     let url;
     try {
-      url = new URL(uri);
+      url = new URL(uri, ORIGIN); // Redface 2 stores relative links
     } catch (_) {
       return true;
     }
@@ -520,8 +521,8 @@
       if (title === null) problems.push('absent de votre boîte de MP');
       return {
         id, page, message, title: title || null, problems,
-        // DTCloud stores a full link, HFR4K removes it. Other tools may do either.
-        writer: typeof flag.uri === 'string' ? 'DTCloud' : 'HFR4K',
+        // DTCloud stores a full link, Redface 2 a relative one, HFR4K none. Other tools may do any of these.
+        writer: typeof flag.uri !== 'string' ? 'HFR4K' : flag.uri.startsWith('/') ? 'Redface 2' : 'DTCloud',
       };
     });
   }

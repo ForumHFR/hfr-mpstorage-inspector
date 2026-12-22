@@ -226,7 +226,7 @@ test('size above the Redface 2 limit', () => {
 test('inventory names the scripts behind each key', () => {
   const items = inspector.inventory({ ...FULL.data[0], truc: [1], constructor: 1 });
   assert.deepEqual(items.map((i) => [i.key, i.tools.length, i.count]),
-    [['mpFlags', 2, 2], ['blacklist', 2, 1], ['truc', 0, 1], ['constructor', 0, null]]);
+    [['mpFlags', 3, 2], ['blacklist', 2, 1], ['truc', 0, 1], ['constructor', 0, null]]);
 });
 
 test('stale reading positions are reported, stale settings are not', () => {
@@ -395,6 +395,15 @@ test('copies are off by default, kept per account, and survive a failing store',
   assert.equal(report.copiesError, true);
   assert.equal(report.storages.length, 1);
   assert.equal(store.values.get('copies:bob'), '{broken'); // never overwritten when unreadable
+});
+
+test('positions written by Redface 2: relative link, right writer, right advice', () => {
+  const item = (page) => ({ post: 42, page, href: 't5', uri: '/forum2.php?config=hfr.inc&cat=prive&post=42&page=2#t5', p: '1' });
+  const read = (page) => inspector.decodeFlags({ list: [item(page)] }, { 42: 'DT' })[0];
+  assert.deepEqual([read(2).writer, read(2).problems], ['Redface 2', []]);
+  assert.deepEqual(read(3).problems, ['le lien enregistré mène ailleurs']);
+  const doc = envelope({ mpFlags: { sourceName: 'Redface2', lastUpdate: T, list: [item(2)] } });
+  assert.match(healthOf(JSON.stringify(doc)).findings.map((f) => f.advice || '').join(), /Redface 2 qui les a partagées/);
 });
 
 test('serious problems come with advice', () => {
