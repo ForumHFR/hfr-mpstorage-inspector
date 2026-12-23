@@ -2,8 +2,8 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.7.2
-// @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans rien modifier
+// @version      0.8.0
+// @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans modifier vos MP
 // @author       xat
 // @match        https://forum.hardware.fr/*
 // @run-at       document-idle
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.8.0 - Emplacement du stockage dans le profil : lu a l'ouverture, enregistre ou retire sur clic
 //   0.7.2 - Bouton Sauvegarder a cote du titre de chaque MP de stockage
 //   0.7.1 - Aide a trouver le bon MP quand le stockage est en double
 //   0.7.0 - Copies locales du stockage, en option, et conseils pour chaque probleme
@@ -35,7 +36,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.7.2';
+  const VERSION = '0.8.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -81,7 +82,8 @@
   const COMMON_FIELDS = ['sourceName', 'lastUpdate', 'active', 'list'];
 
   // =====================================================================
-  // NETWORK: the only way out, GET only, three pages, private messages only
+  // NETWORK: the only way out. Three pages of the private messages, read only,
+  // and the keywords tab of the profile, the only thing this script can write.
   // =====================================================================
 
   const ALLOWED_PATHS = ['forum1.php', 'forum2.php', 'message.php'];
@@ -94,7 +96,26 @@
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
     url.searchParams.set('config', 'hfr.inc');
     url.searchParams.set('cat', 'prive');
+    return request(url, { method: 'GET' }, signal);
+  }
 
+  function readProfile(signal) {
+    return request(new URL('/user/editprofil.php?config=hfr.inc&page=6', ORIGIN), { method: 'GET' }, signal);
+  }
+
+  /** Replaces ALL the keywords of the profile: HFR deletes the ones that are not sent. */
+  function writeProfile(keywords, hashCheck) {
+    const body = new URLSearchParams({ hash_check: hashCheck });
+    (keywords.length ? keywords : ['']).forEach((keyword, index) => {
+      body.set('keyword_here_' + index, '1');
+      body.set('keyword' + index, keyword);
+    });
+    body.set('page', '6');
+    body.set('submit', 'Valider les modifications');
+    return request(new URL('/user/editprofil_validation.php?config=hfr.inc', ORIGIN), { method: 'POST', body });
+  }
+
+  async function request(url, init, signal) {
     const controller = new AbortController();
     const abort = () => controller.abort();
     let timedOut = false;
@@ -105,7 +126,7 @@
     }
     try {
       const response = await fetch(url.href, {
-        method: 'GET',
+        ...init,
         credentials: 'include',
         redirect: 'error', // never follow HFR to another page or another site
         cache: 'no-store',
@@ -262,7 +283,7 @@
       if (text === null) {
         return { error: 'HFR ne propose pas d\'éditer ce message : il a un autre auteur, ou la session a expiré.' };
       }
-      return { text };
+      return { text, numreponse };
     } catch (error) {
       throwIfAborted(signal);
       if (!(error instanceof HfrError)) throw error;
@@ -729,6 +750,127 @@
     return { library, redface2 };
   }
 
+  // =====================================================================
+  // POINTER: where the storage message is, kept as an alert keyword in the user's profile.
+  // Format: mps1:<post>:<numreponse>, mps2 for the next version. It is a shortcut, never a proof.
+  // =====================================================================
+
+  const KEYWORD_MAX = 25; // HFR cuts the rest without a word
+  const POINTER = /^mps([12]):(\d+):(\d+)$/;
+
+  function parsePointer(keyword) {
+    const match = keyword.trim().match(POINTER);
+    return match ? { version: Number(match[1]), id: Number(match[2]), numreponse: Number(match[3]), keyword: keyword.trim() } : null;
+  }
+
+  /** The profile's alert keywords, or null when the page has no such form (logged out). */
+  function parseKeywords(doc) {
+    const field = doc.querySelector('form[action*="editprofil_validation"] input[name="keyword0"]');
+    const hash = field && field.form.querySelector('input[name="hash_check"]');
+    if (!hash || !hash.value) return null;
+    const keywords = [...field.form.querySelectorAll('input[name^="keyword"]')]
+      .filter((input) => /^keyword\d+$/.test(input.name) && input.value.trim())
+      .map((input) => input.value);
+    return { keywords, hashCheck: hash.value };
+  }
+
+  async function readKeywords(signal) {
+    const found = parseKeywords(await readProfile(signal));
+    if (!found) throw new HfrError('HFR n\'affiche pas vos mots-clés d\'alerte, la session a peut-être expiré');
+    return found;
+  }
+
+  /** The pointers of the profile. The user's own alerts are not returned. */
+  async function readPointers(signal) {
+    try {
+      return { pointers: (await readKeywords(signal)).keywords.map(parsePointer).filter(Boolean) };
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!(error instanceof HfrError)) throw error;
+      return { pointers: [], error: error.message };
+    }
+  }
+
+  /** The storage a pointer leads to, or null: the message must be ours and have the storage title. */
+  async function followPointer({ id, numreponse }, { get = hfrGet, delay = PAGE_DELAY_MS, signal } = {}) {
+    try {
+      await sleep(delay);
+      const form = await get('message.php', { post: id, numreponse, page: 1, p: 1, subcat: 0, sondage: 0, owntopic: 0 }, signal);
+      const text = parseEditForm(form, numreponse);
+      if (text === null) return null;
+      const fields = form.querySelector('textarea[name="content_form"]').form;
+      const value = (name) => (fields.querySelector('input[name="' + name + '"]') || {}).value;
+      return Number(value('post')) === id && value('sujet') === STORAGE_HASH ? { text, numreponse } : null;
+    } catch (error) {
+      throwIfAborted(signal);
+      if (!(error instanceof HfrError)) throw error;
+      return null;
+    }
+  }
+
+  // HFR reorders the words of a keyword and trims spaces when saving. Neither matters to the alert.
+  function sameKeyword(a, b) {
+    const words = (keyword) => keyword.split(/\s+/).filter(Boolean).sort().join(' ');
+    return words(a) === words(b);
+  }
+
+  function missingKeywords(expected, actual) {
+    const left = [...actual];
+    return expected.filter((keyword) => {
+      const index = left.findIndex((other) => sameKeyword(other, keyword));
+      if (index >= 0) left.splice(index, 1);
+      return index < 0;
+    });
+  }
+
+  /**
+   * Saves the pointer to `target`, or removes it when null. Everything is read again just before, and checked after.
+   * Returns the pointers now in the profile, and the user's alerts that HFR did not keep.
+   */
+  async function savePointer(target, account, options = {}) {
+    const checkAccount = () => {
+      if (!account || memoryKey() !== account) throw new HfrError('le compte connecté a changé, rien n\'a été enregistré');
+    };
+    checkAccount();
+    const keyword = target && 'mps1:' + target.id + ':' + target.numreponse;
+    if (keyword && (!POINTER.test(keyword) || keyword.length > KEYWORD_MAX)) throw new HfrError('cet emplacement ne tient pas dans un mot-clé');
+    if (target && !(await followPointer(target, options))) throw new HfrError('ce MP n\'est plus lisible, rien n\'a été enregistré');
+    const { keywords, hashCheck } = await readKeywords();
+    const isOurs = (word) => (parsePointer(word) || {}).version === 1;
+    const alerts = keywords.filter((word) => !isOurs(word));
+    checkAccount();
+    let writeError = null;
+    try {
+      await writeProfile(keyword ? [...alerts, keyword] : alerts, hashCheck);
+    } catch (error) {
+      if (!(error instanceof HfrError)) throw error;
+      writeError = error; // the answer was lost, the change may have been made: only the profile knows
+    }
+    let after;
+    try {
+      after = (await readKeywords()).keywords;
+    } catch (error) {
+      if (!(error instanceof HfrError)) throw error;
+      throw Object.assign(new HfrError('le résultat n\'a pas pu être vérifié. Regardez vos mots-clés dans « Mes notifications »'), { lost: alerts });
+    }
+    const lost = missingKeywords(alerts, after);
+    const saved = after.filter(isOurs).map((word) => word.trim());
+    if (lost.length || saved.join() !== (keyword || '')) {
+      const why = lost.length ? 'HFR n\'a pas gardé toutes vos alertes' : 'HFR n\'a pas enregistré le changement' + (writeError ? ' (' + writeError.message + ')' : '');
+      throw Object.assign(new HfrError(why), { lost });
+    }
+    return after.map(parsePointer).filter(Boolean);
+  }
+
+  /** What the profile says, compared with the storage messages that were read. */
+  function pointerState({ pointers, error }, storages) {
+    if (error) return 'unreadable';
+    const ours = pointers.filter(({ version }) => version === 1);
+    if (!ours.length) return 'absent';
+    if (ours.length > 1) return 'several';
+    return storages.some(({ row, numreponse }) => row.id === ours[0].id && numreponse === ours[0].numreponse) ? 'valid' : 'stale';
+  }
+
   function libraryBlindSpot(row, scan) {
     if (!row.libraryMatch) return 'le titre n\'est pas exactement celui qu\'elle cherche';
     if (row.page > scan.libraryPageMax) {
@@ -940,12 +1082,20 @@
 
   async function inspect(options = {}) {
     const store = options.store || extensionStore;
-    const memory = options.rescan ? null : await recallScan(store);
+    let memory = options.rescan ? null : await recallScan(store);
     const key = memoryKey();
-    const scan = memory ? memory.scan : await scanInbox(options);
+    const profile = await readPointers(options.signal);
+    const ours = profile.pointers.filter(({ version }) => version === 1);
+    const isKnown = memory && ours.length === 1 && memory.scan.rows.some(({ id, subject }) => id === ours[0].id && subject === STORAGE_HASH);
+    let followed = ours.length === 1 && !options.rescan && !isKnown ? await followPointer(ours[0], options) : null;
+    // The pointer leads to a storage this browser does not know: its memory is outdated, look at the whole inbox.
+    if (followed && memory) memory = followed = null;
+    const scan = memory ? memory.scan : followed
+      ? { rows: [{ id: ours[0].id, subject: STORAGE_HASH }], complete: false, pagesRead: 0, failed: [] }
+      : await scanInbox(options);
     const storages = [];
     for (const row of scan.rows.filter((candidate) => candidate.subject === STORAGE_HASH)) {
-      const storage = { row, blindSpot: libraryBlindSpot(row, scan), ...(await readStorage(row, options)) };
+      const storage = followed ? { row, ...followed } : { row, blindSpot: libraryBlindSpot(row, scan), ...(await readStorage(row, options)) };
       throwIfAborted(options.signal);
       if (storage.text !== undefined) {
         storage.parsed = parseEnvelope(storage.text);
@@ -961,7 +1111,7 @@
     if (!threads) {
       threads = threadTitles(scan, storages.flatMap((storage) => (storage.entry ? flaggedThreads(storage.entry.mpFlags) : [])));
       // Same account at both ends of the run, or the result belongs to nobody in particular.
-      if (key && key === memoryKey()) await rememberScan(store, key, scan, threads, Date.now());
+      if (!followed && key && key === memoryKey()) await rememberScan(store, key, scan, threads, Date.now());
     }
     let copies = [];
     let copiesError = false;
@@ -983,7 +1133,9 @@
       scannedAt: memory ? memory.savedAt : null,
       storages,
       others: scan.rows.filter((row) => row.subject !== STORAGE_HASH && isRelevant(row)),
-      picks: predictPicks(scan),
+      picks: followed ? {} : predictPicks(scan),
+      profile,
+      followed: Boolean(followed),
     };
   }
 
@@ -1317,7 +1469,73 @@
     });
   }
 
-  function renderSummary(report) {
+  /** `save` receives the storage message to point to, or null to remove the pointer. */
+  function renderPointer(report, save) {
+    const { profile, storages, scan } = report;
+    const state = pointerState(profile, storages);
+    const box = h('div', {}, h('h3', {}, 'Emplacement dans votre profil'));
+    if (state === 'unreadable') {
+      box.append(h('p', {}, 'Non vérifié : ' + profile.error + '.'));
+      return box;
+    }
+    const pointer = profile.pointers.find(({ version }) => version === 1);
+    const next = profile.pointers.some(({ version }) => version === 2);
+    const candidates = scan.complete && report.account
+      ? storages.filter(({ numreponse, parsed }) => numreponse && parsed.ok && libraryAccepts(parsed.value)) : [];
+    const messages = {
+      absent: 'Pas enregistré. Les outils doivent parcourir votre boîte pour trouver le MP de stockage.',
+      valid: 'Enregistré (' + (pointer && pointer.keyword) + ') : l\'inspecteur retrouve le MP ' + (pointer && pointer.id) + ' sans parcourir la boîte, même sur un autre navigateur.',
+      stale: 'L\'emplacement enregistré (' + (pointer && pointer.keyword) + ') ne mène à aucun MP de stockage trouvé ici.',
+      several: 'Plusieurs emplacements sont enregistrés : aucun n\'est suivi.',
+    };
+    box.append(h('p', {}, messages[state]));
+    if (next) box.append(h('p', { class: 'dim' }, 'Un emplacement pour MPStorage2 est aussi présent. L\'inspecteur ne le lit pas encore et n\'y touche pas.'));
+
+    const actions = h('div', { class: 'actions' });
+    const ask = (storage) => {
+      const status = h('div', { role: 'status' });
+      const confirm = h('button', {
+        type: 'button',
+        onclick: async () => {
+          confirm.disabled = cancel.disabled = true;
+          status.textContent = 'Enregistrement…';
+          try {
+            await save(storage && { id: storage.row.id, numreponse: storage.numreponse });
+          } catch (error) {
+            if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
+            cancel.disabled = false;
+            status.replaceChildren(h('p', {}, 'Échec : ' + error.message + '.'), ...(error.lost && error.lost.length
+              ? [h('p', {}, 'Alertes à vérifier, et à remettre si elles manquent :'), h('pre', {}, error.lost.join('\n'))] : []));
+          }
+        },
+      }, storage ? 'Enregistrer' : 'Retirer');
+      const cancel = h('button', { type: 'button', onclick: () => box.replaceWith(renderPointer(report, save)) }, 'Annuler');
+      actions.replaceChildren(h('div', {},
+        h('p', {}, storage
+          ? 'Ajouter « mps1:' + storage.row.id + ':' + storage.numreponse + ' » aux mots-clés de votre profil (Mes notifications) ?' + (state === 'absent' ? '' : ' Il remplacera ce qui est enregistré.')
+          : 'Retirer l\'emplacement des mots-clés de votre profil ?'),
+        h('p', { class: 'dim' }, 'Vos alertes sont conservées. Aucun MP n\'est modifié.'),
+        h('div', { class: 'actions' }, confirm, cancel), status));
+      confirm.focus();
+    };
+    const button = (label, storage) => h('button', { type: 'button', onclick: () => ask(storage) }, label);
+    if (state !== 'valid') {
+      for (const storage of candidates) actions.append(button(candidates.length > 1 ? 'Enregistrer le MP ' + storage.row.id : 'Enregistrer l\'emplacement', storage));
+      if (candidates.length > 1) box.append(h('p', { class: 'dim' }, 'Trouvez d\'abord le bon MP avec les étapes ci-dessus.'));
+      else if (!candidates.length && storages.length) box.append(h('p', { class: 'dim' }, 'Pour l\'enregistrer, il faut un parcours complet de la boîte et un stockage lisible.'));
+    }
+    if (state !== 'absent' && report.account) actions.append(button('Retirer', null));
+    if (actions.childNodes.length) box.append(actions);
+    return box;
+  }
+
+  function renderSummary(report, save) {
+    if (report.followed) {
+      return [
+        h('p', {}, 'MP de stockage ouvert grâce à l\'emplacement enregistré dans votre profil.'),
+        h('p', { class: 'dim' }, 'La boîte n\'a pas été parcourue : ni les doublons, ni les titres des DT ne sont connus. Pour les chercher, reparcourez la boîte.'),
+        renderPointer(report, save)];
+    }
     const { scan, storages, others, picks } = report;
     const nodes = [h('p', {}, plural(scan.pagesRead, 'page') + ' de MP ' + (scan.pagesRead > 1 ? 'lues' : 'lue') + ' · '
       + plural(storages.length, 'MP de stockage', 'MP de stockage') + '.')];
@@ -1367,6 +1585,7 @@
       nodes.push(h('h3', {}, 'Autres MP échangés avec MultiMP'),
         h('ul', {}, others.map((row) => h('li', {}, threadLink(row), ' · ' + row.subject + ' · ' + row.date))));
     }
+    if (storages.length || report.profile.pointers.length) nodes.push(renderPointer(report, save));
     return nodes;
   }
 
@@ -1388,16 +1607,17 @@
     const section = h('section');
     const save = () => download('mpstorage-' + row.id + '-' + new Date().toISOString().slice(0, 10) + '.json', text, section);
     // Offered for broken documents too: that is when a backup matters most.
+    const known = row.page !== undefined; // false when opened through the pointer
     section.append(
       h('div', { class: 'title' }, h('h2', {}, threadLink(row)), text === undefined ? null : h('button', {
         type: 'button', onclick: save, title: 'Télécharger le texte brut de ce MP. Il contient des données personnelles : ne le publiez pas.',
       }, '↓ Sauvegarder')),
-      h('p', { class: 'dim' }, 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
+      h('p', { class: 'dim' }, !known ? 'Ouvert directement' : 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
     const findings = (storage.findings || []).map((item) => finding(item.level, item.message, item.advice));
     if (storage.error) findings.push(finding('bad', storage.error));
     if (storage.blindSpot) findings.push(finding('warn', 'Invisible pour la bibliothèque MPStorage : ' + storage.blindSpot + '.',
       'un script déjà installé peut continuer à l\'utiliser. Un script installé maintenant risque d\'en créer un second.'));
-    if (row.correspondent.toLowerCase() !== STORAGE_RECIPIENT) {
+    if (known && row.correspondent.toLowerCase() !== STORAGE_RECIPIENT) {
       findings.push(finding('warn', 'Le correspondant n\'est pas MultiMP : ce MP n\'a pas été créé par la bibliothèque.'));
     }
     section.append(h('h3', {}, 'Santé'), h('ul', {}, findings));
@@ -1593,7 +1813,11 @@
           if (shown === report) show({ ...report, copiesError: true });
         }
       });
-      main.replaceChildren(...renderSummary(report), ...report.storages.map((storage) => renderStorage(storage, titles)), ...(copies ? [copies] : []));
+      const save = async (target) => {
+        const pointers = await savePointer(target, report.account, options);
+        if (shown === report) show({ ...report, profile: { pointers } });
+      };
+      main.replaceChildren(...renderSummary(report, save), ...report.storages.map((storage) => renderStorage(storage, titles)), ...(copies ? [copies] : []));
     };
     /** Applies the option to what is on screen, without reading the forum again. */
     const refreshCopies = async () => {
@@ -1635,7 +1859,7 @@
       },
     }, 'Options');
     const box = h('div', { 'aria-label': 'MPStorage Inspector' },
-      h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · lecture seule')),
+      h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · ne modifie aucun MP')),
         link(REPOSITORY, 'GitHub'),
         settingsButton, refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
       settings, main);
@@ -1763,7 +1987,7 @@
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      STORAGE_HASH, HfrError, hfrGet, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
+      STORAGE_HASH, HfrError, hfrGet, parseKeywords, parsePointer, savePointer, pointerState, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
       decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, addCopy, sortDuplicates, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
     };

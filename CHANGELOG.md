@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0 — 2026-12-23
+
+- Lit l'emplacement du stockage dans le profil (mot-clé `mps1:` de « Mes notifications ») : sur un nouveau navigateur, le MP s'ouvre sans parcourir la boîte (#21)
+- Peut enregistrer cet emplacement ou le retirer, sur clic et après confirmation, en conservant vos alertes. C'est la seule écriture du script : il ne modifie toujours aucun MP (#22)
+
 ## 0.7.2 — 2026-12-22
 
 - Bouton « ↓ Sauvegarder » à côté du titre de chaque MP de stockage (#20)

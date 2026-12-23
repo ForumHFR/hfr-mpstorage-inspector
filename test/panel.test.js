@@ -296,6 +296,40 @@ test('copies in the panel: switched on, compared and deleted without new request
   inspector.getPanel().close();
 });
 
+test('pointer in the panel: nothing is written before the confirmation', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const profile = { keywords: ['rtx 5090'] };
+  const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: JSON.stringify(FULL) }, profile });
+  await inspector.openPanel({ delay: 0, store: memoryStore() });
+  const root = inspector.getPanel().host.shadowRoot;
+  const click = (label) => [...root.querySelectorAll('main button')].find((b) => b.textContent === label).click();
+  const until = async (pattern) => {
+    for (let i = 0; i < 50 && !pattern.test(root.querySelector('main').textContent); i++) await new Promise((resolve) => setImmediate(resolve));
+    assert.match(root.querySelector('main').textContent, pattern);
+  };
+  const writes = () => calls.filter((c) => c.init.method !== 'GET').length;
+  click('Enregistrer l\'emplacement');
+  assert.match(root.querySelector('main').textContent, /mps1:1:10.*Vos alertes sont conservées/);
+  click('Annuler');
+  assert.equal(writes(), 0);
+  click('Enregistrer l\'emplacement');
+  click('Enregistrer');
+  await until(/Enregistré \(mps1:1:10\)/);
+  assert.equal(writes(), 1);
+  assert.deepEqual(profile.keywords, ['5090 rtx', 'mps1:1:10']);
+  click('Retirer');
+  click('Retirer');
+  await until(/Pas enregistré/);
+  assert.deepEqual(profile.keywords, ['rtx 5090']);
+
+  profile.onWrite = (sent) => sent.slice(1);
+  click('Enregistrer l\'emplacement');
+  click('Enregistrer');
+  await until(/Échec : HFR n'a pas gardé toutes vos alertes.*rtx 5090/s);
+  inspector.getPanel().close();
+});
+
 test('options apply at once, without a new scan, and are kept', async (t) => {
   const page = document.createElement('div');
   page.innerHTML = '<div class="arbo"><a href="/">FORUM</a></div>';

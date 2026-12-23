@@ -36,20 +36,43 @@ function thread(numreponse) {
     <form name="hop"><textarea id="content_form" name="content_form"></textarea></form>`;
 }
 
-function editForm(numreponse, text) {
+function editForm(numreponse, text, post = numreponse / 10, sujet = HASH) {
   return `<form name="hop" action="/bdd.php"><input type="hidden" name="numreponse" value="${numreponse}">
+    <input type="hidden" name="post" value="${post}"><input type="hidden" name="sujet" value="${sujet}">
     <textarea id="content_form" name="content_form">${escapeHtml(text)}</textarea></form>`;
 }
 
 const LOGGED_OUT = '<div class="hop">Désolé, vous ne faites pas partie des membres ayant accès à cette catégorie</div>';
 
-/** Fake forum. inboxPages: HTML, or a number for an HTTP error. docs: { [post]: storage text }. */
-function forum({ inboxPages, docs = {} }) {
+/** What HFR does to keywords: cut at 25, words reordered, blank ones dropped. */
+function storeKeywords(list) {
+  return list.map((k) => k.slice(0, 25).split(/\s+/).reverse().join(' ').trim()).filter(Boolean);
+}
+
+function profileForm(keywords) {
+  const field = (value, i) => `<input name="keyword_here_${i}" type="hidden" value="1"><input name="keyword${i}" value="${escapeHtml(value)}">`;
+  return `<form action="/forum1.php"><input name="hash_check" value="wrong"></form>
+    <form action="editprofil_validation.php?config=hfr.inc" method="post"><input type="hidden" name="hash_check" value="secret">${[...keywords, ''].map(field).join('')}</form>`;
+}
+
+/**
+ * Fake forum. inboxPages: HTML, or a number for an HTTP error. docs: { [post]: storage text }.
+ * profile: { keywords, onWrite } ; keywords null means logged out.
+ */
+function forum({ inboxPages, docs = {}, titles = {}, profile = { keywords: [] } }) {
   const calls = [];
   global.fetch = async (href, init) => {
     const url = new URL(href);
     calls.push({ url, init });
     let body;
+    if (url.pathname === '/user/editprofil.php') {
+      return { ok: true, status: 200, text: async () => (profile.keywords ? profileForm(profile.keywords) : LOGGED_OUT) };
+    }
+    if (url.pathname === '/user/editprofil_validation.php') {
+      const sent = [...init.body].filter(([name]) => /^keyword\d+$/.test(name)).map(([, value]) => value);
+      profile.keywords = storeKeywords(profile.onWrite ? profile.onWrite(sent) : sent);
+      return { ok: true, status: 200, text: async () => '<div class="hop">Les modifications ont été effectuées avec succès !</div>' };
+    }
     if (url.pathname === '/forum1.php') {
       body = inboxPages[Number(url.searchParams.get('page')) - 1];
       if (body === undefined) body = inbox([], { pages: [1, 10], scrambled: true });
@@ -57,7 +80,7 @@ function forum({ inboxPages, docs = {} }) {
       const post = url.searchParams.get('post');
       const numreponse = Number(post) * 10;
       if (url.pathname === '/forum2.php') body = thread(numreponse);
-      else body = docs[post] === undefined ? LOGGED_OUT : editForm(numreponse, docs[post]);
+      else body = docs[post] === undefined ? LOGGED_OUT : editForm(numreponse, docs[post], post, titles[post]);
     }
     if (typeof body === 'number') return { ok: false, status: body };
     return { ok: true, status: 200, text: async () => body };

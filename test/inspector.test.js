@@ -73,7 +73,7 @@ test('an empty page that the pager announced is reported, not taken for the end'
 test('stops after three failures in a row', async () => {
   const calls = forum({ inboxPages: [inbox([{ id: 1 }], { pages: [2, 50] }), 503, 503, 503, 503] });
   const { scan } = await run();
-  assert.equal(calls.length, 4);
+  assert.equal(calls.filter((c) => c.url.pathname === '/forum1.php').length, 4);
   assert.match(scan.stopped, /503/);
 });
 
@@ -126,7 +126,7 @@ test('cancelling stops the requests', async () => {
   const pending = inspector.inspect({ delay: 5, signal: controller.signal });
   setTimeout(() => controller.abort(), 0);
   await assert.rejects(pending);
-  assert.ok(calls.length <= 1);
+  assert.ok(calls.filter((c) => c.url.pathname === '/forum1.php').length <= 1);
 });
 
 // ---------------------------------------------------------------- memory
@@ -143,7 +143,7 @@ test('the second run only reads the remembered messages, with fresh content', as
 
   let calls = forum({ inboxPages, docs: { 1: JSON.stringify(FULL) } });
   const again = await inspector.inspect({ delay: 0, store });
-  assert.deepEqual(calls.map((c) => c.url.pathname), ['/forum2.php', '/message.php']);
+  assert.deepEqual(calls.map((c) => c.url.pathname), ['/user/editprofil.php', '/forum2.php', '/message.php']);
   assert.ok(again.scannedAt);
   assert.deepEqual(again.storages[0].value, FULL);
   assert.deepEqual(again.others.map((r) => r.id), [2]);
@@ -457,7 +457,128 @@ test('the structure export survives odd documents', () => {
   }
 });
 
-// ---------------------------------------------------------------- read-only guard
+// ---------------------------------------------------------------- pointer in the profile
+
+const pointerTo = (post) => 'mps1:' + post + ':' + post * 10;
+const paths = (calls) => calls.map((c) => c.url.pathname);
+
+test('pointer format', () => {
+  assert.deepEqual(inspector.parsePointer(' mps1:12:34 '), { version: 1, id: 12, numreponse: 34, keyword: 'mps1:12:34' });
+  assert.equal(inspector.parsePointer('mps2:12:34').version, 2);
+  for (const other of ['mps3:1:2', 'mps1:1', 'mps1:a:2', 'x mps1:1:2', 'rtx 5090']) assert.equal(inspector.parsePointer(other), null);
+  assert.ok('mps1:9999999:9999999999'.length <= 25);
+});
+
+test('the pointer opens the storage without reading the inbox, and nothing is remembered', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const store = memoryStore();
+  const calls = forum({ inboxPages: [], docs: { 7: JSON.stringify(FULL) }, profile: { keywords: ['rtx 5090', pointerTo(7)] } });
+  const report = await inspector.inspect({ delay: 0, store });
+  assert.deepEqual(paths(calls), ['/user/editprofil.php', '/message.php']);
+  assert.deepEqual([report.followed, report.storages.length, report.storages[0].signature], [true, 1, 'used']);
+  assert.equal(store.values.size, 0);
+  assert.ok(!JSON.stringify(report).includes('rtx 5090')); // the user's alerts stay out of the report
+});
+
+test('a pointer is never trusted: wrong title, unreadable, several or logged out mean a full scan', async () => {
+  const cases = [
+    { profile: { keywords: [pointerTo(7)] }, titles: { 7: 'Autre MP' }, state: 'stale' },
+    { profile: { keywords: [pointerTo(8)] }, state: 'stale' },
+    { profile: { keywords: [pointerTo(7), pointerTo(1)] }, state: 'several' },
+    { profile: { keywords: null }, state: 'unreadable' },
+    { profile: { keywords: ['mps2:7:70'] }, state: 'absent' },
+  ];
+  for (const { state, ...setup } of cases) {
+    const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: '{}', 7: '{}' }, ...setup });
+    const report = await inspector.inspect({ delay: 0, store: memoryStore() });
+    assert.ok(paths(calls).includes('/forum1.php'), state);
+    assert.equal(report.followed, false);
+    assert.equal(inspector.pointerState(report.profile, report.storages), state);
+  }
+});
+
+test('opened through the pointer, positions are not reported as missing from an inbox that was not read', async () => {
+  forum({ inboxPages: [], docs: { 7: JSON.stringify(FULL) }, profile: { keywords: [pointerTo(7)] } });
+  const { followed, threads, storages } = await inspector.inspect({ delay: 0, store: memoryStore() });
+  assert.equal(followed, true);
+  const problems = inspector.decodeFlags(storages[0].entry.mpFlags, threads).flatMap((flag) => flag.problems);
+  assert.ok(!problems.some((problem) => /absent de votre boîte/.test(problem)), problems.join());
+});
+
+test('a valid pointer wins over an outdated memory, a dead one does not', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const store = memoryStore();
+  const docs = { 1: '{}', 7: JSON.stringify(FULL) };
+  forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs });
+  await inspector.inspect({ delay: 0, store }); // this browser now remembers message 1
+
+  // Another computer cleaned up the duplicates and saved message 7.
+  forum({ inboxPages: [inbox([{ id: 7, subject: HASH }])], docs, profile: { keywords: [pointerTo(7)] } });
+  const report = await inspector.inspect({ delay: 0, store });
+  assert.deepEqual(report.storages.map((s) => s.row.id), [7]);
+  assert.equal(inspector.pointerState(report.profile, report.storages), 'valid');
+  assert.equal(report.scan.complete, true);
+
+  const calls = forum({ inboxPages: [], docs, profile: { keywords: [pointerTo(8)] } });
+  const stale = await inspector.inspect({ delay: 0, store });
+  assert.equal(inspector.pointerState(stale.profile, stale.storages), 'stale');
+  assert.ok(!paths(calls).includes('/forum1.php')); // the memory is still good
+});
+
+test('saving keeps every alert, replaces the old pointer, and only writes keywords', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const profile = { keywords: ['rtx 5090', pointerTo(3), 'é€ <b>&"', 'mps2:9:90', 'rtx 5090'] };
+  const calls = forum({ inboxPages: [], docs: { 7: '{}' }, profile });
+  const options = { delay: 0 };
+  await inspector.savePointer({ id: 7, numreponse: 70 }, 'inbox:alice', options);
+  const words = (list) => list.map((k) => k.split(' ').sort().join(' ')).sort();
+  assert.deepEqual(words(profile.keywords), words(['rtx 5090', 'é€ <b>&"', 'mps2:9:90', 'rtx 5090', pointerTo(7)]));
+  const writes = calls.filter((c) => c.init.method !== 'GET');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].url.href, 'https://forum.hardware.fr/user/editprofil_validation.php?config=hfr.inc');
+  assert.ok([...writes[0].init.body.keys()].every((name) => /^(hash_check|page|submit|keyword(_here_)?\d+)$/.test(name)));
+  assert.deepEqual([writes[0].init.body.get('hash_check'), writes[0].init.body.get('page')], ['secret', '6']);
+
+  await inspector.savePointer(null, 'inbox:alice', options);
+  assert.deepEqual(words(profile.keywords), words(['rtx 5090', 'é€ <b>&"', 'mps2:9:90', 'rtx 5090']));
+  profile.keywords = [pointerTo(7)];
+  await inspector.savePointer(null, 'inbox:alice', options);
+  assert.deepEqual(profile.keywords, []);
+});
+
+test('nothing is written when the account, the message or the session is not the right one', async (t) => {
+  t.after(() => login(null));
+  const attempt = async (account, target, setup) => {
+    const calls = forum({ inboxPages: [], docs: { 7: '{}' }, profile: { keywords: ['a'] }, ...setup });
+    await assert.rejects(inspector.savePointer(target, account, { delay: 0 }), inspector.HfrError);
+    assert.ok(calls.every((c) => c.init.method === 'GET'));
+  };
+  const target = { id: 7, numreponse: 70 };
+  login('Bob');
+  await attempt('inbox:alice', target);
+  await attempt(null, target);
+  await attempt('inbox:bob', target, { titles: { 7: 'Autre MP' } });
+  await attempt('inbox:bob', { id: 8, numreponse: 80 });
+  await attempt('inbox:bob', { id: 123456789012, numreponse: 1234567890123 });
+  await attempt('inbox:bob', target, { profile: { keywords: null } });
+});
+
+test('an alert lost by HFR is reported with its text, and so is a change that did not happen', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const save = (onWrite) => {
+    forum({ inboxPages: [], docs: { 7: '{}' }, profile: { keywords: ['un', 'deux'], onWrite } });
+    return inspector.savePointer({ id: 7, numreponse: 70 }, 'inbox:alice', { delay: 0 }).then(() => null, (error) => error);
+  };
+  assert.deepEqual((await save((sent) => sent.slice(1))).lost, ['un']);
+  assert.match((await save(() => ['un', 'deux'])).message, /pas enregistré le changement/);
+  assert.equal(await save((sent) => sent), null);
+});
+
+// ---------------------------------------------------------------- network guard
 
 test('hfrGet refuses any other page, and only ever sends GET', async () => {
   const calls = forum({ inboxPages: [inbox([{ id: 1, subject: HASH }])], docs: { 1: '{}' } });
@@ -468,18 +589,20 @@ test('hfrGet refuses any other page, and only ever sends GET', async () => {
   await run();
   for (const { url, init } of calls) {
     assert.equal(url.origin, 'https://forum.hardware.fr');
-    assert.equal(url.searchParams.get('cat'), 'prive');
+    assert.equal(url.pathname === '/user/editprofil.php' ? url.searchParams.get('page') : url.searchParams.get('cat'), url.pathname === '/user/editprofil.php' ? '6' : 'prive');
     assert.equal(init.method, 'GET');
     assert.equal(init.redirect, 'error');
     assert.equal(init.body, undefined);
   }
 });
 
-test('the source has a single fetch and no write path', () => {
+test('the source has a single fetch, and a single write path that cannot reach messages', () => {
   const source = fs.readFileSync(path.join(__dirname, '../hfr-mpstorage-inspector.user.js'), 'utf8');
   assert.equal(source.match(/\bfetch\(/g).length, 1);
   assert.doesNotMatch(source, /bdd\.php|bddpost|nonlu|XMLHttpRequest|sendBeacon|WebSocket|\.submit\(|@require|@connect/i);
-  assert.deepEqual(source.match(/\bmethod: .*/g), ["method: 'GET',"]);
+  assert.deepEqual(source.match(/\bmethod: '\w+'/g), ["method: 'GET'", "method: 'GET'", "method: 'POST'"]);
+  assert.equal(source.match(/\bwriteProfile\(/g).length, 2); // its definition, and savePointer
+  assert.equal(source.match(/\bsavePointer\(/g).length, 2); // its definition, and the panel
   assert.doesNotMatch(source, /(inner|outer)HTML\s*=[^=]|insertAdjacentHTML|document\.write|\beval\(/);
 });
 

@@ -2,7 +2,7 @@
 
 Userscript pour [forum.hardware.fr](https://forum.hardware.fr) qui montre ce que contient votre **MPStorage** : le MP au titre étrange (`a2bcc09b796b8c6fab77058ff8446c34`) dans lequel DTCloud, ListeNoire LaMer, HFR4K et d'autres outils enregistrent leurs données.
 
-> **Lecture seule.** Le script ne modifie rien sur le forum et n'envoie rien ailleurs. Il ouvre votre MP de stockage, comme vous le feriez vous-même.
+> **Aucun MP n'est modifié**, et rien n'est envoyé ailleurs que sur le forum. Le script ouvre votre MP de stockage, comme vous le feriez vous-même. Sa seule écriture possible est l'emplacement de ce MP dans votre profil, et seulement si vous le demandez.
 
 ## Installation
 
@@ -15,6 +15,8 @@ Aucune lecture ne se lance tant que vous n'avez pas cliqué. Le menu de l'extens
 L'inspecteur s'ouvre dans la page, sous le fil d'Ariane, avec les couleurs de votre forum. **Options**, dans sa barre de titre, permet de l'afficher par-dessus la page et de changer la place du bouton.
 
 La première fois, le script parcourt toute la boîte de MP, puis il retient où sont les MP de stockage (numéro, page, date) et les titres des DT qui ont une position enregistrée, dans le stockage de l'extension et séparément pour chaque compte. Le stockage lui-même est relu à chaque ouverture, et n'est pas conservé.
+
+**Emplacement dans le profil, en option.** L'inspecteur peut enregistrer où est votre MP de stockage dans les mots-clés de « Mes notifications », par exemple `mps1:1234567:1234567890`. Sur un autre navigateur, il l'ouvre alors directement, sans parcourir la boîte. Vos alertes sont conservées, et vous pouvez le retirer à tout moment. Les autres scripts ne connaissent pas encore cet emplacement.
 
 **Copies locales, en option.** Dans **Options**, vous pouvez garder une copie du stockage à chaque changement, au cas où un script l'effacerait. Les 10 dernières restent dans l'extension, sur ce navigateur. Vous pouvez les comparer, les télécharger ou les supprimer. L'inspecteur ne les remet pas sur le forum.
 

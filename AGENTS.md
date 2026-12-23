@@ -4,7 +4,8 @@ Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
 
 ## Règles
 
-- **Lecture seule.** `hfrGet` est la seule sortie réseau : GET, sur `forum1.php`, `forum2.php` et `message.php`, avec `cat=prive`. Un test le vérifie.
+- **Aucun MP n'est modifié.** `hfrGet` ne lit que `forum1.php`, `forum2.php` et `message.php`, avec `cat=prive`.
+- **Une seule écriture possible** : `writeProfile`, sur les mots-clés d'alerte du profil, pour l'emplacement du stockage (`mps1:<post>:<numreponse>`). Uniquement sur clic, après confirmation. Tout passe par `request`, seul `fetch` du script. Des tests le vérifient.
 - **Ne jamais charger la bibliothèque `MPStorage.user.js`** : elle écrase un document invalide dès qu'elle le lit.
 - **Le contenu du stockage n'est pas fiable** : nœuds texte uniquement, liens vers les sujets du forum seulement (`forum2.php`, `/hfr/`).
 - **L'export de structure ne contient aucune donnée personnelle**, noms de clés compris.
@@ -19,6 +20,7 @@ Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
 - Les numéros du pager sont tantôt des liens `a.cHeader`, tantôt des `span` cryptés. La bibliothèque d'origine ne compte que les `.cHeader`.
 - Déconnecté, HFR répond 200 avec un message d'erreur.
 - La page d'un MP contient aussi un `#content_form`, vide : seul celui de `message.php` porte le document.
+- Mots-clés du profil : 25 caractères au plus, coupés sans erreur. Une écriture efface ceux qui ne sont pas renvoyés, et HFR change l'ordre des mots dans un mot-clé.
 
 ## Ajouter un script
 
