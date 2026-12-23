@@ -4,8 +4,11 @@ Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
 
 ## Règles
 
-- **Aucun MP n'est modifié.** `hfrGet` ne lit que `forum1.php`, `forum2.php` et `message.php`, avec `cat=prive`.
-- **Une seule écriture possible** : `writeProfile`, sur les mots-clés d'alerte du profil, pour l'emplacement du stockage (`mps1:<post>:<numreponse>`). Uniquement sur clic, après confirmation. Tout passe par `request`, seul `fetch` du script. Des tests le vérifient.
+- **Lecture par défaut.** `hfrGet` ne lit que `forum1.php`, `forum2.php` et `message.php`, avec `cat=prive`.
+- **Deux écritures possibles**, uniquement sur clic et après confirmation. Tout passe par `request`, seul `fetch` du script. Des tests le vérifient.
+  - `writeProfile`, appelée seulement par `savePointer`, sur les mots-clés d'alerte du profil, pour l'emplacement du stockage (`mps1:<post>:<numreponse>`).
+  - `writeStorage`, appelée seulement par `replaceStorage`, sur un MP au titre du stockage, si l'utilisateur a activé la suppression dans les options. Le contenu affiché doit être encore celui du MP, et il est relu après.
+- **Une suppression ne réécrit pas le JSON** : `removeItems` coupe dans le texte. `JSON.stringify` changerait les échappements, et HFR tronque un message aux caractères hors utf8mb3 (emoji).
 - **Ne jamais charger la bibliothèque `MPStorage.user.js`** : elle écrase un document invalide dès qu'elle le lit.
 - **Le contenu du stockage n'est pas fiable** : nœuds texte uniquement, liens vers les sujets du forum seulement (`forum2.php`, `/hfr/`).
 - **L'export de structure ne contient aucune donnée personnelle**, noms de clés compris.

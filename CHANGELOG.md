@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 — 2026-12-23
+
+- Peut supprimer des entrées du stockage, ligne par ligne : positions de DT et liste noire (#23). C'est désactivé par défaut, dans les options
+- Chaque suppression est confirmée, l'ancien contenu est téléchargé avant, le résultat est vérifié, et un bouton remet l'ancien contenu
+- Le reste du document n'est pas touché. Rien n'est écrit si le stockage a changé depuis son affichage
+
 ## 0.8.0 — 2026-12-23
 
 - Lit l'emplacement du stockage dans le profil (mot-clé `mps1:` de « Mes notifications ») : sur un nouveau navigateur, le MP s'ouvre sans parcourir la boîte (#21)

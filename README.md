@@ -2,7 +2,7 @@
 
 Userscript pour [forum.hardware.fr](https://forum.hardware.fr) qui montre ce que contient votre **MPStorage** : le MP au titre étrange (`a2bcc09b796b8c6fab77058ff8446c34`) dans lequel DTCloud, ListeNoire LaMer, HFR4K et d'autres outils enregistrent leurs données.
 
-> **Aucun MP n'est modifié**, et rien n'est envoyé ailleurs que sur le forum. Le script ouvre votre MP de stockage, comme vous le feriez vous-même. Sa seule écriture possible est l'emplacement de ce MP dans votre profil, et seulement si vous le demandez.
+> **Par défaut, aucun MP n'est modifié**, et rien n'est envoyé ailleurs que sur le forum. Le script ouvre votre MP de stockage, comme vous le feriez vous-même. Il n'écrit que si vous le demandez : l'emplacement de ce MP dans votre profil, et la suppression d'entrées du stockage si vous l'activez dans les options.
 
 ## Installation
 
@@ -17,6 +17,8 @@ L'inspecteur s'ouvre dans la page, sous le fil d'Ariane, avec les couleurs de vo
 La première fois, le script parcourt toute la boîte de MP, puis il retient où sont les MP de stockage (numéro, page, date) et les titres des DT qui ont une position enregistrée, dans le stockage de l'extension et séparément pour chaque compte. Le stockage lui-même est relu à chaque ouverture, et n'est pas conservé.
 
 **Emplacement dans le profil, en option.** L'inspecteur peut enregistrer où est votre MP de stockage dans les mots-clés de « Mes notifications », par exemple `mps1:1234567:1234567890`. Sur un autre navigateur, il l'ouvre alors directement, sans parcourir la boîte. Vos alertes sont conservées, et vous pouvez le retirer à tout moment. Les autres scripts ne connaissent pas encore cet emplacement.
+
+**Suppression d'entrées, en option.** Une fois activée dans **Options**, vous pouvez retirer des positions de DT ou des pseudos de la liste noire. L'inspecteur télécharge d'abord l'ancien contenu, demande confirmation, vérifie le résultat, et peut remettre l'ancien contenu tant qu'il reste ouvert. Fermez vos autres onglets du forum avant : DTCloud, HFR4K et SuperFavs gardent une copie du stockage et peuvent la réécrire. Les drapeaux de Multi MP sont dans son extension : l'inspecteur n'y a pas accès.
 
 **Copies locales, en option.** Dans **Options**, vous pouvez garder une copie du stockage à chaque changement, au cas où un script l'effacerait. Les 10 dernières restent dans l'extension, sur ce navigateur. Vous pouvez les comparer, les télécharger ou les supprimer. L'inspecteur ne les remet pas sur le forum.
 

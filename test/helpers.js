@@ -39,6 +39,9 @@ function thread(numreponse) {
 function editForm(numreponse, text, post = numreponse / 10, sujet = HASH) {
   return `<form name="hop" action="/bdd.php"><input type="hidden" name="numreponse" value="${numreponse}">
     <input type="hidden" name="post" value="${post}"><input type="hidden" name="sujet" value="${sujet}">
+    <input type="hidden" name="cat" value="prive"><input type="hidden" name="hash_check" value="secret"><input name="pseudo" value="Alice">
+    <input type="password" name="password" value="hunter2"><input type="checkbox" name="delete" value="1"><input type="checkbox" name="signature" value="1" checked>
+    <input type="submit" name="submit" value="Valider">
     <textarea id="content_form" name="content_form">${escapeHtml(text)}</textarea></form>`;
 }
 
@@ -57,9 +60,10 @@ function profileForm(keywords) {
 
 /**
  * Fake forum. inboxPages: HTML, or a number for an HTTP error. docs: { [post]: storage text }.
+ * onWrite: (sent text, old text) => what HFR stores.
  * profile: { keywords, onWrite } ; keywords null means logged out.
  */
-function forum({ inboxPages, docs = {}, titles = {}, profile = { keywords: [] } }) {
+function forum({ inboxPages, docs = {}, titles = {}, onWrite, addToForm = '', profile = { keywords: [] } }) {
   const calls = [];
   global.fetch = async (href, init) => {
     const url = new URL(href);
@@ -67,6 +71,12 @@ function forum({ inboxPages, docs = {}, titles = {}, profile = { keywords: [] } 
     let body;
     if (url.pathname === '/user/editprofil.php') {
       return { ok: true, status: 200, text: async () => (profile.keywords ? profileForm(profile.keywords) : LOGGED_OUT) };
+    }
+    if (url.pathname === '/bdd.php') {
+      const post = init.body.get('post');
+      const sent = init.body.get('content_form');
+      docs[post] = onWrite ? onWrite(sent, docs[post]) : sent;
+      return { ok: true, status: 200, text: async () => '<div class="hop">Votre message a été édité avec succès !</div>' };
     }
     if (url.pathname === '/user/editprofil_validation.php') {
       const sent = [...init.body].filter(([name]) => /^keyword\d+$/.test(name)).map(([, value]) => value);
@@ -80,7 +90,7 @@ function forum({ inboxPages, docs = {}, titles = {}, profile = { keywords: [] } 
       const post = url.searchParams.get('post');
       const numreponse = Number(post) * 10;
       if (url.pathname === '/forum2.php') body = thread(numreponse);
-      else body = docs[post] === undefined ? LOGGED_OUT : editForm(numreponse, docs[post], post, titles[post]);
+      else body = docs[post] === undefined ? LOGGED_OUT : editForm(numreponse, docs[post], post, titles[post]).replace('</form>', addToForm + '</form>');
     }
     if (typeof body === 'number') return { ok: false, status: body };
     return { ok: true, status: 200, text: async () => body };

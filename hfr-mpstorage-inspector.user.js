@@ -2,8 +2,8 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.8.0
-// @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr, sans modifier vos MP
+// @version      0.9.0
+// @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr
 // @author       xat
 // @match        https://forum.hardware.fr/*
 // @run-at       document-idle
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.9.0 - Suppression d'entrees du stockage (positions DT, liste noire), en option, avec sauvegarde et annulation
 //   0.8.0 - Emplacement du stockage dans le profil : lu a l'ouverture, enregistre ou retire sur clic
 //   0.7.2 - Bouton Sauvegarder a cote du titre de chaque MP de stockage
 //   0.7.1 - Aide a trouver le bon MP quand le stockage est en double
@@ -36,7 +37,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.8.0';
+  const VERSION = '0.9.0';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -83,7 +84,7 @@
 
   // =====================================================================
   // NETWORK: the only way out. Three pages of the private messages, read only,
-  // and the keywords tab of the profile, the only thing this script can write.
+  // plus two writes, each on request: the keywords of the profile, and the storage message.
   // =====================================================================
 
   const ALLOWED_PATHS = ['forum1.php', 'forum2.php', 'message.php'];
@@ -113,6 +114,11 @@
     body.set('page', '6');
     body.set('submit', 'Valider les modifications');
     return request(new URL('/user/editprofil_validation.php?config=hfr.inc', ORIGIN), { method: 'POST', body });
+  }
+
+  /** `fields` come from HFR's own edit form, see openStorageForm. */
+  function writeStorage(fields) {
+    return request(new URL('/bdd.php?config=hfr.inc', ORIGIN), { method: 'POST', body: new URLSearchParams(fields) });
   }
 
   async function request(url, init, signal) {
@@ -539,9 +545,9 @@
     const list = listOf(value);
     if (!list) return null;
     const ids = flaggedThreads(value);
-    return list.map((flag) => {
+    return list.map((flag, index) => {
       const problems = [];
-      if (!isObject(flag)) return { id: null, title: null, page: null, message: null, writer: '', problems: ['entrée illisible'] };
+      if (!isObject(flag)) return { index, missing: false, id: null, title: null, page: null, message: null, writer: '', problems: ['entrée illisible'] };
       const { id, page, message } = positionOf(flag);
       const title = id !== null && Object.hasOwn(threads, id) ? threads[id] : undefined;
       if (id === null) problems.push('numéro de MP absent ou invalide');
@@ -552,7 +558,7 @@
       if (typeof flag.uri === 'string' && linkDisagrees(flag.uri, id, page, message)) problems.push('le lien enregistré mène ailleurs');
       if (title === null) problems.push('absent de votre boîte de MP');
       return {
-        id, page, message, title: title || null, problems,
+        index, missing: title === null, id, page, message, title: title || null, problems,
         // DTCloud stores a full link, Redface 2 a relative one, HFR4K none. Other tools may do any of these.
         writer: typeof flag.uri !== 'string' ? 'HFR4K' : flag.uri.startsWith('/') ? 'Redface 2' : 'DTCloud',
       };
@@ -629,9 +635,9 @@
   function decodeBlacklist(value) {
     const list = listOf(value);
     if (!list) return null;
-    const items = list.map((item) => {
+    const items = list.map((item, index) => {
       const name = isObject(item) && typeof item.username === 'string' ? item.username : null;
-      return { name, key: name === null ? null : normalizeName(name), date: isObject(item) ? formatDate(item.createDate) : null };
+      return { index, name, key: name === null ? null : normalizeName(name), date: isObject(item) ? formatDate(item.createDate) : null };
     });
     const counts = new Map();
     for (const { key } of items) counts.set(key, (counts.get(key) || 0) + 1);
@@ -791,18 +797,26 @@
     }
   }
 
-  /** The storage a pointer leads to, or null: the message must be ours and have the storage title. */
-  async function followPointer({ id, numreponse }, { get = hfrGet, delay = PAGE_DELAY_MS, signal } = {}) {
+  /** The edit form of a storage message, or null: the message must be ours and have the storage title. */
+  async function openStorageForm({ id, numreponse }, { get = hfrGet, delay = PAGE_DELAY_MS, signal } = {}) {
+    await sleep(delay);
+    const doc = await get('message.php', { post: id, numreponse, page: 1, p: 1, subcat: 0, sondage: 0, owntopic: 0 }, signal);
+    const text = parseEditForm(doc, numreponse);
+    if (text === null) return null;
+    const areas = doc.querySelectorAll('textarea[name="content_form"], #content_form');
+    if (areas.length !== 1) return null;
+    const { form } = areas[0];
+    const value = (name) => (form.querySelector('input[name="' + name + '"]') || {}).value;
+    return Number(value('post')) === id && value('sujet') === STORAGE_HASH ? { form, text } : null;
+  }
+
+  /** The storage a pointer leads to, or null. */
+  async function followPointer(target, options = {}) {
     try {
-      await sleep(delay);
-      const form = await get('message.php', { post: id, numreponse, page: 1, p: 1, subcat: 0, sondage: 0, owntopic: 0 }, signal);
-      const text = parseEditForm(form, numreponse);
-      if (text === null) return null;
-      const fields = form.querySelector('textarea[name="content_form"]').form;
-      const value = (name) => (fields.querySelector('input[name="' + name + '"]') || {}).value;
-      return Number(value('post')) === id && value('sujet') === STORAGE_HASH ? { text, numreponse } : null;
+      const found = await openStorageForm(target, options);
+      return found && { text: found.text, numreponse: target.numreponse };
     } catch (error) {
-      throwIfAborted(signal);
+      throwIfAborted(options.signal);
       if (!(error instanceof HfrError)) throw error;
       return null;
     }
@@ -860,6 +874,121 @@
       throw Object.assign(new HfrError(why), { lost });
     }
     return after.map(parsePointer).filter(Boolean);
+  }
+
+  // =====================================================================
+  // EDIT: removes entries of the storage. The rest of the text stays the same, byte for byte.
+  // =====================================================================
+
+  /** Where the value starting at `from` ends, and its children. The text must be valid JSON. */
+  function jsonNode(text, from) {
+    const space = /\s*/y;
+    const string = /"[^"\\]*(?:\\.[^"\\]*)*"/y;
+    const literal = /[^\s,\]}]+/y;
+    const after = (pattern, at) => { pattern.lastIndex = at; pattern.test(text); return pattern.lastIndex; };
+    const endOf = (at) => {
+      if (text[at] === '"') return after(string, at);
+      if (text[at] !== '{' && text[at] !== '[') return after(literal, at);
+      let depth = 0;
+      for (let i = at; ; i++) {
+        if (text[i] === '"') i = after(string, i) - 1;
+        else if (text[i] === '{' || text[i] === '[') depth++;
+        else if ((text[i] === '}' || text[i] === ']') && --depth === 0) return i + 1;
+      }
+    };
+    const start = after(space, from);
+    const node = { start, end: endOf(start), children: [] };
+    if (text[start] !== '{' && text[start] !== '[') return node;
+    let at = after(space, start + 1);
+    while (at < node.end - 1) {
+      let key = node.children.length;
+      if (text[start] === '{') {
+        const end = after(string, at);
+        key = JSON.parse(text.slice(at, end));
+        at = after(space, after(space, end) + 1); // past the colon
+      }
+      const end = endOf(at);
+      node.children.push({ key, start: at, end });
+      at = after(space, end);
+      if (text[at] === ',') at = after(space, at + 1);
+    }
+    return node;
+  }
+
+  /** The storage text without some items of a list of the 0.1 entry, or null when that cannot be done safely. */
+  function removeItems(text, key, indexes) {
+    const parsed = parseEnvelope(text);
+    const entry = parsed.ok && libraryAccepts(parsed.value) ? v01Entry(parsed.value) : null;
+    const list = entry && Object.hasOwn(entry, key) ? listOf(entry[key]) : null;
+    if (!list || !indexes.length || !indexes.every((index) => Number.isInteger(index) && index >= 0 && index < list.length)) return null;
+    let node = jsonNode(text, 0);
+    for (const step of ['data', parsed.value.data.indexOf(entry), key, 'list']) {
+      const child = node.children.findLast((candidate) => candidate.key === step); // like JSON.parse, the last one counts
+      node = jsonNode(text, child.start);
+    }
+    const isKept = (_, index) => !indexes.includes(index);
+    const next = text.slice(0, node.start) + '[' + node.children.filter(isKept).map(({ start, end }) => text.slice(start, end)).join(',') + ']'
+      + text.slice(node.end);
+    entry[key].list = list.filter(isKept);
+    return JSON.stringify(JSON.parse(next)) === JSON.stringify(parsed.value) ? next : null;
+  }
+
+  /** What a browser would send for this form, without its buttons, its password and its delete box. */
+  function formFields(form) {
+    return [...form.elements]
+      .filter(({ name, type, checked, disabled }) => name && !disabled && !['delete', 'search_smilies', 'content_form'].includes(name)
+        && !['submit', 'button', 'image', 'reset', 'file', 'password'].includes(type) && (!['checkbox', 'radio'].includes(type) || checked))
+      .map(({ name, value }) => [name, value]);
+  }
+
+  /**
+   * Replaces `before` with `next` in a storage message, only if it still contains `before`. Reads it again afterwards.
+   * Errors: `actual` is what the message contains when that is neither the old nor the new text.
+   */
+  async function replaceStorage(target, before, next, account, options = {}) {
+    const checkAccount = () => {
+      if (!account || memoryKey() !== account) throw new HfrError('le compte connecté a changé, rien n\'a été modifié');
+    };
+    const parsed = parseEnvelope(next);
+    if (!parsed.ok || !libraryAccepts(parsed.value) || !v01Entry(parsed.value)) throw new HfrError('le nouveau contenu serait illisible, rien n\'a été modifié');
+    // HFR cuts a message at the first character outside the basic plane. Escaped ones are fine.
+    if (/[\uD800-\uDFFF]/.test(before + next)) throw new HfrError('le stockage contient un caractère que HFR ne sait pas enregistrer (emoji), rien n\'a été modifié');
+    checkAccount();
+    const found = await openStorageForm(target, options);
+    if (!found) throw new HfrError('ce MP n\'est plus modifiable, rien n\'a été modifié');
+    if (found.text !== before) throw new HfrError('le stockage a changé depuis son affichage, rien n\'a été modifié. Reparcourez la boîte pour voir son contenu actuel');
+    const fields = formFields(found.form);
+    const sent = (name) => fields.filter(([key]) => key === name).map(([, value]) => value).join('\n');
+    const expected = { cat: 'prive', post: String(target.id), numreponse: String(target.numreponse), sujet: STORAGE_HASH };
+    if (!sent('hash_check') || !Object.entries(expected).every(([name, value]) => sent(name) === value)) {
+      throw new HfrError('le formulaire de HFR est inattendu, rien n\'a été modifié');
+    }
+    checkAccount();
+    if (options.isAllowed && !options.isAllowed()) throw new HfrError('la suppression n\'est plus permise dans les options, rien n\'a été modifié');
+    let writeError = null;
+    try {
+      await writeStorage([...fields, ['content_form', next]]);
+    } catch (error) {
+      if (!(error instanceof HfrError)) throw error;
+      writeError = error; // the answer was lost, the change may have been made: only the message knows
+    }
+    let after = null;
+    for (let attempt = 0; attempt < 3 && (after === null || after === before); attempt++) {
+      try {
+        await sleep((options.delay ?? PAGE_DELAY_MS) * 10 * attempt);
+        after = ((await openStorageForm(target, options)) || { text: null }).text;
+      } catch (error) {
+        if (!(error instanceof HfrError)) throw error;
+      }
+    }
+    if (after === next) return;
+    if (writeError && (after === null || after === before)) {
+      throw Object.assign(new HfrError('HFR n\'a pas confirmé (' + writeError.message + ') et peut encore appliquer le changement. Attendez une minute, puis reparcourez la boîte'), { pause: true });
+    }
+    if (after === null) throw new HfrError('le résultat n\'a pas pu être vérifié. Reparcourez la boîte pour voir le contenu actuel');
+    if (after === before) throw new HfrError('HFR n\'a pas enregistré le changement');
+    throw Object.assign(new HfrError('le contenu enregistré n\'est pas celui attendu'
+      + (writeError ? ', et HFR n\'a pas confirmé (' + writeError.message + ') : il peut encore appliquer le changement. Attendez une minute, puis reparcourez la boîte' : '')), { actual: after, pause: Boolean(writeError) });
   }
 
   /** What the profile says, compared with the storage messages that were read. */
@@ -1080,6 +1209,13 @@
     return titles;
   }
 
+  function describe(text) {
+    const parsed = parseEnvelope(text);
+    const value = parsed.ok ? parsed.value : undefined;
+    const entry = v01Entry(value);
+    return { text, parsed, findings: health(text, parsed), value, entry, inventory: entry ? inventory(entry) : [], signature: signature(value) };
+  }
+
   async function inspect(options = {}) {
     const store = options.store || extensionStore;
     let memory = options.rescan ? null : await recallScan(store);
@@ -1097,14 +1233,7 @@
     for (const row of scan.rows.filter((candidate) => candidate.subject === STORAGE_HASH)) {
       const storage = followed ? { row, ...followed } : { row, blindSpot: libraryBlindSpot(row, scan), ...(await readStorage(row, options)) };
       throwIfAborted(options.signal);
-      if (storage.text !== undefined) {
-        storage.parsed = parseEnvelope(storage.text);
-        storage.findings = health(storage.text, storage.parsed);
-        storage.value = storage.parsed.ok ? storage.parsed.value : undefined;
-        storage.entry = v01Entry(storage.value);
-        storage.inventory = storage.entry ? inventory(storage.entry) : [];
-        storage.signature = signature(storage.value);
-      }
+      if (storage.text !== undefined) Object.assign(storage, describe(storage.text));
       storages.push(storage);
     }
     let threads = memory && memory.threads;
@@ -1160,6 +1289,7 @@
     .color { display:inline-block; margin-right:12px; } .swatch { display:inline-block; width:12px; height:12px; margin-right:4px; border:1px solid var(--line); vertical-align:-1px; }
     td .actions { margin:0; }
     ol { margin:4px 0; padding-left:22px; }
+    .notice { background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:6px 10px; margin:8px 0; } th:empty, td:has(> input) { padding-right:8px; } td input { margin:0; }
     .title { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; } .title h2 { margin:0; }
     .advice { display:block; color:var(--dim); }
     .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
@@ -1215,6 +1345,10 @@
       details.append(h('div', { class: 'children' }, entries.map(([key, child]) => renderTree(child, key))));
     });
     return details;
+  }
+
+  function backupName({ row }) {
+    return 'mpstorage-' + row.id + '-' + new Date().toISOString().slice(0, 19).replace(/:/g, '') + '.json';
   }
 
   function download(name, text, mount) {
@@ -1289,22 +1423,71 @@
       input, h('div', { class: 'actions' }, h('button', { type: 'button', onclick: compare }, 'Comparer')), result);
   }
 
-  function renderFlags(value, threads) {
+  /**
+   * Adds a box to each row of a list, and what is needed to remove the checked ones. `items` follow the rows.
+   * `remove` receives the indexes in the stored list. `preset` is { label, matches }, or a sentence saying why there is none.
+   */
+  function selectable(list, items, nameOf, remove, preset) {
+    const boxes = items.map((item) => h('input', { type: 'checkbox', 'aria-label': 'Sélectionner ' + nameOf(item) }));
+    list.querySelector('thead tr').prepend(h('th', {}));
+    list.querySelectorAll('tbody tr').forEach((tr, row) => tr.prepend(h('td', {}, boxes[row])));
+    const chosen = () => items.filter((_, row) => boxes[row].checked);
+    const area = h('div', {});
+    const idle = () => {
+      for (const box of boxes) box.disabled = false;
+      const button = h('button', { type: 'button', onclick: ask }, '');
+      const refresh = () => {
+        button.disabled = !chosen().length;
+        button.textContent = 'Supprimer la sélection (' + chosen().length + ')';
+      };
+      for (const box of boxes) box.onchange = refresh;
+      refresh();
+      area.replaceChildren(h('div', { class: 'actions' }, button, typeof preset === 'object' && items.some(preset.matches) ? h('button', {
+        type: 'button', onclick: () => { items.forEach((item, row) => { boxes[row].checked = preset.matches(item); }); refresh(); },
+      }, preset.label) : null), ...(typeof preset === 'string' ? [h('p', { class: 'dim' }, preset)] : []));
+    };
+    const ask = () => {
+      const picked = chosen();
+      for (const box of boxes) box.disabled = true;
+      const confirm = h('button', { type: 'button', onclick: () => {
+        confirm.disabled = cancel.disabled = true;
+        status.textContent = 'Suppression…';
+        remove(picked.map(({ index }) => index));
+      } }, 'Supprimer');
+      const cancel = h('button', { type: 'button', onclick: idle }, 'Annuler');
+      const status = h('span', { class: 'dim', role: 'status' });
+      area.replaceChildren(
+        h('p', {}, 'Supprimer ' + plural(picked.length, 'entrée') + ' de votre MPStorage ?'),
+        h('pre', { tabindex: '0' }, picked.map(nameOf).join('\n')),
+        h('p', { class: 'dim' }, 'Le contenu actuel est d\'abord téléchargé. Fermez vos autres onglets du forum : DTCloud, HFR4K ou SuperFavs peuvent y remettre l\'ancien contenu.'),
+        h('div', { class: 'actions' }, confirm, cancel, status));
+      confirm.focus();
+    };
+    idle();
+    return h('div', {}, list, area);
+  }
+
+  function renderFlags(value, threads, entry, editing) {
     const items = decodeFlags(value, threads);
     if (!items) return null;
     const odd = items.filter((item) => item.problems.length).length;
+    const shown = items.reverse();
+    const list = table(['DT', 'Page', 'Écrit par', 'À vérifier'], shown.map((item) => {
+      return [
+        item.id ? positionLink(item, item.title || 'MP\u00a0' + item.id) : 'inconnu',
+        item.page ? String(item.page) : '', item.writer, item.problems.join(', ')];
+    }));
+    const nameOf = (item) => (item.title ? item.title + ' · ' : '') + 'MP ' + (item.id || 'inconnu') + ' · page ' + (item.page || 'inconnue') + (item.missing ? ' · absent de la boîte' : '');
     return [
       h('p', {}, plural(items.length, 'position') + (odd ? ', dont ' + odd + ' à vérifier' : '') + '. Les dernières enregistrées sont en général en haut.'),
-      table(['DT', 'Page', 'Écrit par', 'À vérifier'], items.reverse().map((item) => {
-        return [
-          item.id ? positionLink(item, item.title || 'MP\u00a0' + item.id) : 'inconnu',
-          item.page ? String(item.page) : '', item.writer, item.problems.join(', ')];
-      })),
+      editing && items.length ? selectable(list, shown, nameOf, (indexes) => editing.remove('mpFlags', indexes), editing.fresh
+        ? { label: 'Sélectionner les DT absents de la boîte', matches: (item) => item.missing }
+        : 'Pour sélectionner d\'un coup les DT absents de la boîte, reparcourez-la d\'abord.') : list,
       h('p', { class: 'dim' }, '« Écrit par » est déduit de la forme de chaque position : un autre outil peut écrire de la même façon.'),
     ];
   }
 
-  function renderBlacklist(value) {
+  function renderBlacklist(value, threads, entry, editing) {
     const items = decodeBlacklist(value);
     if (!items) return null;
     const duplicates = items.filter((item) => item.duplicate).length;
@@ -1319,7 +1502,9 @@
     });
     return [
       h('p', {}, plural(items.length, 'pseudo') + (duplicates ? ', dont ' + duplicates + ' en double' : '') + '.'),
-      items.length > 10 ? search : null, list];
+      items.length > 10 ? search : null,
+      editing && items.length ? selectable(list, items, (item) => item.name === null ? 'entrée illisible' : item.name + (item.date ? ' · ' + item.date : ''),
+        (indexes) => editing.remove('blacklist', indexes)) : list];
   }
 
   function renderBookmarks(value) {
@@ -1462,9 +1647,9 @@
     { has: (entry) => decodeSettings(entry).length > 0, title: 'Réglages HFR4K', render: renderSettings, open: false },
   ];
 
-  function renderViews(entry, threads) {
+  function renderViews(entry, threads, editing) {
     return VIEWS.filter(({ key, has }) => (has ? has(entry) : Object.hasOwn(entry, key))).map(({ key, title, render, open }) => {
-      const content = render(entry[key], threads, entry) || [h('p', {}, 'Format inattendu : voyez l\'arbre ci-dessous.')];
+      const content = render(entry[key], threads, entry, editing) || [h('p', {}, 'Format inattendu : voyez l\'arbre ci-dessous.')];
       return h('details', open ? { class: 'view', open: '' } : { class: 'view' }, h('summary', {}, title), content);
     });
   }
@@ -1602,10 +1787,13 @@
         status));
   }
 
-  function renderStorage(storage, threads) {
-    const { row, text } = storage;
+  /** `edit` is null unless the user allowed changes: { fresh, remove(storage, text, key, indexes), undo(storage, text, notice) }. */
+  function renderStorage(storage, threads, edit) {
+    const { row, text, notice } = storage;
+    const editing = edit && storage.numreponse && storage.entry && libraryAccepts(storage.value)
+      ? { fresh: edit.fresh, remove: (...args) => edit.remove(storage, text, ...args) } : null;
     const section = h('section');
-    const save = () => download('mpstorage-' + row.id + '-' + new Date().toISOString().slice(0, 10) + '.json', text, section);
+    const save = () => download(backupName(storage), text, section);
     // Offered for broken documents too: that is when a backup matters most.
     const known = row.page !== undefined; // false when opened through the pointer
     section.append(
@@ -1613,6 +1801,11 @@
         type: 'button', onclick: save, title: 'Télécharger le texte brut de ce MP. Il contient des données personnelles : ne le publiez pas.',
       }, '↓ Sauvegarder')),
       h('p', { class: 'dim' }, !known ? 'Ouvert directement' : 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
+    if (notice) {
+      section.append(h('div', { class: 'notice', role: 'status', tabindex: '-1' }, h('p', {}, notice.message), notice.undo && edit
+        ? h('div', { class: 'actions' }, h('button', { type: 'button', onclick: (event) => { event.target.disabled = true; edit.undo(storage, text, notice); } },
+          notice.risky ? 'Télécharger ce contenu, puis le remplacer par l\'ancien' : 'Remettre l\'ancien contenu')) : null));
+    }
     const findings = (storage.findings || []).map((item) => finding(item.level, item.message, item.advice));
     if (storage.error) findings.push(finding('bad', storage.error));
     if (storage.blindSpot) findings.push(finding('warn', 'Invisible pour la bibliothèque MPStorage : ' + storage.blindSpot + '.',
@@ -1631,7 +1824,7 @@
         ? table(['Clé', 'Contenu', 'Scripts connus', 'Éléments', 'Taille', 'Dernière écriture', 'Âge'], storage.inventory.map((item) => [
           item.key, item.label || 'inconnu', item.tools.join(', ') || 'inconnus',
           item.count === null ? '' : String(item.count), formatSize(item.size), item.stamp || '', item.age]))
-        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'), ...renderViews(storage.entry, threads), renderComparison(storage.entry, threads));
+        : h('p', {}, 'Aucune clé : aucun script n\'a rien enregistré.'), ...renderViews(storage.entry, threads, editing), renderComparison(storage.entry, threads));
     }
     if (storage.parsed.ok) {
       const tree = renderTree(storage.value);
@@ -1729,8 +1922,20 @@
   }
 
   let panel = null;
+  let writing = false; // one change at a time, even when the panel is closed and opened again meanwhile
+  let pausedUntil = 0; // after a write HFR did not answer: it could still be carried out, over a newer one
+  const PAUSE_MS = 60000;
 
-  function renderOptions(store, refreshCopies) {
+  function renderOptions(store, refreshCopies, allowing) {
+    allowing.addEventListener('change', async () => {
+      try {
+        await store.set('allow-editing', allowing.checked);
+        status.textContent = '';
+      } catch (error) {
+        console.warn('[MPStorage Inspector] option non enregistrée', error);
+        status.textContent = 'Le choix n\'a pas pu être enregistré : il ne vaut que pour cette page.';
+      }
+    });
     const copying = h('input', { type: 'checkbox' });
     store.get('keep-copies').then((value) => { copying.checked = value === true; }, () => {});
     copying.addEventListener('change', async () => {
@@ -1770,6 +1975,9 @@
       h('fieldset', {}, h('legend', {}, 'Copies locales'),
         h('label', {}, copying, ' Garder une copie du stockage à chaque changement'),
         h('div', { class: 'dim' }, 'Les ' + COPIES_PER_MESSAGE + ' dernières, sur ce navigateur, à l\'ouverture de l\'inspecteur.')),
+      h('fieldset', {}, h('legend', {}, 'Suppression'),
+        h('label', {}, allowing, ' Permettre de supprimer des entrées du stockage'),
+        h('div', { class: 'dim' }, 'Positions de DT et liste noire. Modifie votre MP de stockage, après confirmation.')),
       status);
   }
 
@@ -1801,6 +2009,81 @@
     };
     const store = options.store || extensionStore;
     let shown = null;
+    const allowing = h('input', { type: 'checkbox' });
+    const applyEditing = () => {
+      mode.textContent = VERSION + (allowing.checked ? ' · suppression permise' : ' · ne modifie aucun MP');
+      if (shown && !refresh.disabled) show(shown);
+    };
+    let chosen = false; // the user's choice wins over the stored one, however late that one arrives
+    allowing.addEventListener('change', () => { chosen = true; applyEditing(); });
+    const optionRead = store.get('allow-editing').then((value) => {
+      if (chosen || value !== true) return;
+      allowing.checked = true;
+      applyEditing();
+    }, () => {});
+
+    /** Every change of a storage message goes through here. `prepare` runs first, and may refuse with an HfrError. */
+    const change = async (storage, source, prepare, { done, failed, canUndo }) => {
+      if (refresh.disabled) return; // this panel is already writing, and shows it
+      const report = shown;
+      const { undo, risky } = storage.notice || {};
+      let ours = false;
+      try {
+        if (writing) throw new HfrError('une autre modification est en cours');
+        if (Date.now() < pausedUntil) throw new HfrError('HFR n\'a pas confirmé la modification précédente. Attendez une minute, puis reparcourez la boîte');
+        writing = refresh.disabled = ours = true;
+        if (!allowing.checked) throw new HfrError('la suppression n\'est plus permise dans les options');
+        // What was confirmed was chosen in `source`: its positions mean nothing in another text.
+        if (storage.text !== source) throw new HfrError('le stockage affiché a changé, recommencez');
+        const next = prepare();
+        await replaceStorage({ id: storage.row.id, numreponse: storage.numreponse }, source, next, report.account, { ...options, isAllowed: () => panel !== null && panel.host === host && allowing.checked }); // closing the panel cancels too
+        Object.assign(storage, describe(next), { notice: { message: done, undo: canUndo ? source : null } });
+      } catch (error) {
+        if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
+        if (error.pause) pausedUntil = Date.now() + PAUSE_MS;
+        const message = failed + ' : ' + (error instanceof HfrError ? error.message : 'erreur inattendue (' + error.message + ')') + '.';
+        storage.notice = { message, undo, risky };
+        if (error.actual !== undefined) {
+          // Perhaps damaged by HFR, perhaps written by another script: only the user can tell.
+          try {
+            Object.assign(storage, describe(error.actual));
+            storage.notice = { message: message + ' Un autre script a peut-être écrit entre-temps : regardez le contenu ci-dessous avant de choisir.', undo: source, risky: true };
+          } catch (_) {
+            storage.notice = { message: message + ' Il ne peut pas être affiché. L\'ancien contenu est dans le fichier téléchargé.' };
+          }
+        }
+      } finally {
+        if (ours) writing = false;
+      }
+      let { copies } = report;
+      try {
+        copies = await updateCopies(store, report.account, report.storages);
+      } catch (error) {
+        console.warn('[MPStorage Inspector] copies locales indisponibles', error);
+      }
+      if (ours) refresh.disabled = false;
+      if (!shown || shown.storages !== report.storages) return;
+      show({ ...shown, copies });
+      const notice = main.querySelectorAll('section')[report.storages.indexOf(storage)]?.querySelector('.notice');
+      if (notice) notice.focus();
+    };
+    const edit = {
+      remove: (storage, source, key, indexes) => change(storage, source, () => {
+        const next = removeItems(source, key, indexes);
+        if (next === null) throw new HfrError('le contenu de ce MP a une forme inattendue, rien n\'a été modifié');
+        download(backupName(storage), source, main);
+        return next;
+      }, {
+        done: plural(indexes.length, 'entrée supprimée', 'entrées supprimées')
+          + '. Rechargez vos pages du forum, celle-ci comprise : un script qui a gardé l\'ancien contenu pourrait le remettre. Après le rechargement, l\'ancien contenu n\'est plus que dans le fichier téléchargé. Relire un DT peut aussi recréer sa position.',
+        failed: 'Échec de la suppression',
+        canUndo: true,
+      }),
+      undo: (storage, source, { undo, risky }) => change(storage, source, () => {
+        if (risky) download(backupName(storage), source, main);
+        return undo;
+      }, { done: 'L\'ancien contenu est remis.', failed: 'Échec', canUndo: false }),
+    };
     const show = (report) => {
       shown = report;
       const titles = { ...Object.fromEntries(report.scan.rows.map((row) => [row.id, row.subject])), ...report.threads };
@@ -1817,7 +2100,8 @@
         const pointers = await savePointer(target, report.account, options);
         if (shown === report) show({ ...report, profile: { pointers } });
       };
-      main.replaceChildren(...renderSummary(report, save), ...report.storages.map((storage) => renderStorage(storage, titles)), ...(copies ? [copies] : []));
+      main.replaceChildren(...renderSummary(report, save), ...report.storages.map((storage) => renderStorage(storage, titles,
+        allowing.checked && report.account ? { ...edit, fresh: report.scan.complete && !report.scannedAt } : null)), ...(copies ? [copies] : []));
     };
     /** Applies the option to what is on screen, without reading the forum again. */
     const refreshCopies = async () => {
@@ -1833,6 +2117,7 @@
       const progress = h('p', { role: 'status' }, 'Lecture…');
       main.replaceChildren(progress);
       try {
+        await optionRead;
         const report = await inspect({
           ...options,
           rescan,
@@ -1849,7 +2134,8 @@
     };
 
     const refresh = h('button', { type: 'button', onclick: () => { panel.ready = run(true); } }, 'Reparcourir la boîte');
-    const settings = renderOptions(store, refreshCopies);
+    const settings = renderOptions(store, refreshCopies, allowing);
+    const mode = h('span', { class: 'dim' }, VERSION + ' · ne modifie aucun MP');
     const settingsButton = h('button', {
       type: 'button',
       'aria-expanded': 'false',
@@ -1859,7 +2145,7 @@
       },
     }, 'Options');
     const box = h('div', { 'aria-label': 'MPStorage Inspector' },
-      h('header', {}, h('h1', {}, 'MPStorage Inspector ', h('span', { class: 'dim' }, VERSION + ' · ne modifie aucun MP')),
+      h('header', {}, h('h1', {}, 'MPStorage Inspector ', mode),
         link(REPOSITORY, 'GitHub'),
         settingsButton, refresh, h('button', { type: 'button', onclick: close }, 'Fermer')),
       settings, main);
@@ -1987,9 +2273,9 @@
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      STORAGE_HASH, HfrError, hfrGet, parseKeywords, parsePointer, savePointer, pointerState, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
+      STORAGE_HASH, HfrError, hfrGet, parseKeywords, parsePointer, savePointer, pointerState, removeItems, replaceStorage, parseInboxPage, parseFirstNumreponse, parseEditForm, scanInbox,
       parseEnvelope, health, inventory, signature, predictPicks, shapeOf, inspect, safeUrl, renderTree,
-      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, addCopy, sortDuplicates, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel,
+      decodeFlags, decodeBlacklist, decodeBookmarks, decodeSuperFavs, decodeSettings, diffEntries, addCopy, sortDuplicates, parseMultiMp, compareWithMultiMp, start, setPlace, setDisplay, buildTheme, contrast, parseColor, openPanel, getPanel: () => panel, endPause: () => { pausedUntil = 0; },
     };
     return;
   }

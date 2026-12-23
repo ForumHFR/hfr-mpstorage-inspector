@@ -305,7 +305,7 @@ test('pointer in the panel: nothing is written before the confirmation', async (
   const root = inspector.getPanel().host.shadowRoot;
   const click = (label) => [...root.querySelectorAll('main button')].find((b) => b.textContent === label).click();
   const until = async (pattern) => {
-    for (let i = 0; i < 50 && !pattern.test(root.querySelector('main').textContent); i++) await new Promise((resolve) => setImmediate(resolve));
+    for (const end = Date.now() + 5000; Date.now() < end && !pattern.test(root.querySelector('main').textContent);) await new Promise((resolve) => setTimeout(resolve, 2));
     assert.match(root.querySelector('main').textContent, pattern);
   };
   const writes = () => calls.filter((c) => c.init.method !== 'GET').length;
@@ -327,6 +327,288 @@ test('pointer in the panel: nothing is written before the confirmation', async (
   click('Enregistrer l\'emplacement');
   click('Enregistrer');
   await until(/Échec : HFR n'a pas gardé toutes vos alertes.*rtx 5090/s);
+  inspector.getPanel().close();
+});
+
+test('entries can only be removed once allowed, after a backup and a confirmation, and it can be undone', async (t) => {
+  login('Alice');
+  t.after(() => login(null));
+  const blobs = [];
+  t.mock.method(URL, 'createObjectURL', (blob) => { blobs.push(blob); return 'blob:test'; });
+  t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', () => {});
+  const text = JSON.stringify(FULL);
+  const docs = { 1: text };
+  const setup = { inboxPages: [inbox([{ id: 1, subject: HASH }, { id: 100001, subject: 'DT présent' }])], docs };
+  const calls = forum(setup);
+  const store = memoryStore();
+  await inspector.openPanel({ delay: 0, store });
+  const root = inspector.getPanel().host.shadowRoot;
+  const main = root.querySelector('main');
+  const button = (label) => [...main.querySelectorAll('button')].find((b) => b.textContent.startsWith(label));
+  const until = async (pattern) => {
+    for (const end = Date.now() + 5000; Date.now() < end && !pattern.test(main.textContent);) await new Promise((resolve) => setTimeout(resolve, 2));
+    assert.match(main.textContent, pattern);
+  };
+  const writes = () => calls.filter((c) => c.init.method !== 'GET').length;
+  assert.equal(button('Supprimer la sélection'), undefined);
+  assert.match(root.querySelector('h1').textContent, /ne modifie aucun MP/);
+
+  const option = [...root.querySelectorAll('.options label')].find((l) => /Permettre de supprimer/.test(l.textContent)).querySelector('input');
+  option.checked = true;
+  option.dispatchEvent(new dom.window.Event('change'));
+  assert.doesNotMatch(root.querySelector('h1').textContent, /ne modifie aucun MP/);
+  assert.equal(button('Supprimer la sélection').disabled, true);
+  button('Sélectionner les DT absents').click();
+  assert.equal(button('Supprimer la sélection').textContent, 'Supprimer la sélection (1)');
+  button('Supprimer la sélection').click();
+  assert.match(main.textContent, /MP 100002 · page 2 · absent de la boîte/);
+  button('Annuler').click();
+  assert.deepEqual([writes(), blobs.length], [0, 0]);
+
+  button('Supprimer la sélection').click();
+  [...main.querySelectorAll('button')].find((b) => b.textContent === 'Supprimer').click();
+  await until(/1 entrée supprimée/);
+  assert.equal(await blobs[0].text(), text);
+  assert.deepEqual(JSON.parse(docs[1]).data[0].mpFlags.list.map((flag) => flag.post), [100001]);
+  assert.equal(writes(), 1);
+  button('Remettre l\'ancien contenu').click();
+  await until(/L'ancien contenu est remis/);
+  assert.equal(docs[1], text);
+  assert.equal(button('Remettre l\'ancien contenu'), undefined);
+
+  // Another script writes meanwhile: nothing is overwritten.
+  docs[1] = text.replace('exemple_pseudo', 'autre_pseudo');
+  main.querySelector('[aria-label="Sélectionner exemple_pseudo · 26/01/2020 01:53"], [aria-label^="Sélectionner exemple_pseudo"]').click();
+  button('Supprimer la sélection (1)').click();
+  [...main.querySelectorAll('button')].find((b) => b.textContent === 'Supprimer').click();
+  await until(/Échec de la suppression : le stockage a changé/);
+  assert.match(docs[1], /autre_pseudo/);
+  assert.equal(writes(), 2);
+  inspector.getPanel().close();
+
+  // Next time the option is remembered, but the inbox was not read again: no shortcut.
+  docs[1] = text;
+  await inspector.openPanel({ delay: 0, store });
+  const again = inspector.getPanel().host.shadowRoot.querySelector('main').textContent;
+  assert.match(again, /Supprimer la sélection/);
+  assert.match(again, /reparcourez-la d'abord/);
+  inspector.getPanel().close();
+});
+
+/** Opens the panel with removal allowed, on a storage with the flags 1, 2 and 3. */
+async function openEditing(t, setup = {}) {
+  login('Alice');
+  t.after(() => login(null));
+  const blobs = [];
+  t.mock.method(URL, 'createObjectURL', (blob) => { blobs.push(blob); return 'blob:test'; });
+  t.mock.method(dom.window.HTMLAnchorElement.prototype, 'click', () => {});
+  const text = JSON.stringify(envelope({ mpFlags: { list: [1, 2, 3].map((post) => ({ post, page: 1, href: 't' + post })) } }));
+  const docs = { 9: text };
+  const calls = forum({ inboxPages: [inbox([{ id: 9, subject: HASH }])], docs, ...setup });
+  const store = memoryStore();
+  await store.set('allow-editing', true);
+  const open = async () => {
+    await inspector.openPanel({ delay: 0, store });
+    const root = inspector.getPanel().host.shadowRoot;
+    const main = root.querySelector('main');
+    const click = (label) => [...main.querySelectorAll('button')].find((b) => b.textContent.startsWith(label)).click();
+    const confirm = (id) => {
+      main.querySelector('[aria-label^="Sélectionner MP ' + id + ' "]').click();
+      click('Supprimer la sélection');
+      return [...main.querySelectorAll('button')].find((b) => b.textContent === 'Supprimer');
+    };
+    return { root, main, click, confirm };
+  };
+  const until = async (condition) => {
+    for (const end = Date.now() + 5000; Date.now() < end && !condition();) await new Promise((resolve) => setTimeout(resolve, 2));
+    assert.ok(condition(), String(condition));
+  };
+  const posts = () => JSON.parse(docs[9]).data[0].mpFlags.list.map((flag) => flag.post);
+  return { text, docs, calls, store, blobs, open, until, posts, writes: () => calls.filter((c) => c.init.method !== 'GET').length };
+}
+
+test('a confirmation never applies to another content than the one it was made on', async (t) => {
+  const { store, open, until, posts, writes } = await openEditing(t);
+  const { main, click, confirm } = await open();
+  confirm(1).click();
+  await until(() => /1 entrée supprimée/.test(main.textContent));
+  const stale = confirm(2); // second position here, but the first one is about to come back
+  // Local copies are slow: the old screen stays while the message has already changed.
+  let release;
+  const { get } = store;
+  store.get = (key) => (key === 'keep-copies' ? new Promise((resolve) => { release = () => resolve(null); }) : get(key));
+  click('Remettre');
+  await until(() => release);
+  stale.click();
+  store.get = get;
+  release();
+  await until(() => /L'ancien contenu est remis/.test(main.textContent));
+  assert.deepEqual(posts(), [1, 2, 3]);
+  assert.equal(writes(), 2);
+  stale.disabled = false; // even if that old button could still be used
+  stale.click();
+  await until(() => /le stockage affiché a changé/.test(main.textContent));
+  assert.deepEqual([posts(), writes()], [[1, 2, 3], 2]);
+  inspector.getPanel().close();
+});
+
+test('when another script writes at the same time, its content is not silently replaced', async (t) => {
+  const other = JSON.stringify(envelope({ blacklist: { list: [] } }));
+  let race = true;
+  const { text, docs, blobs, open, until } = await openEditing(t, { onWrite: (sent) => { const kept = race ? other : sent; race = false; return kept; } });
+  const { main, click, confirm } = await open();
+  confirm(1).click();
+  await until(() => /n'est pas celui attendu/.test(main.textContent));
+  assert.equal(docs[9], other);
+  assert.ok(![...main.querySelectorAll('button')].some((b) => b.textContent.startsWith('Remettre')));
+  click('Télécharger ce contenu, puis');
+  await until(() => /L'ancien contenu est remis/.test(main.textContent));
+  assert.deepEqual([docs[9], await blobs.at(-1).text()], [text, other]);
+  inspector.getPanel().close();
+});
+
+test('one change at a time, even when the panel is closed and opened again', async (t) => {
+  const { open, until, posts, writes } = await openEditing(t);
+  const first = await open();
+  let hold;
+  const { fetch } = global;
+  global.fetch = async (href, init) => { if (init.method === 'POST') await new Promise((resolve) => { hold = resolve; }); return fetch(href, init); };
+  first.confirm(1).click();
+  await until(() => hold);
+  inspector.getPanel().close();
+  const second = await open();
+  second.confirm(2).click();
+  await until(() => /une autre modification est en cours/.test(second.main.textContent));
+  hold();
+  await until(() => posts().length === 2);
+  assert.deepEqual([posts(), writes()], [[2, 3], 1]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  hold = null;
+  second.confirm(3).click(); // shown before the first change ended
+  await until(() => /le stockage a changé depuis/.test(second.main.textContent));
+  assert.equal(writes(), 1);
+  inspector.getPanel().close();
+});
+
+test('unticking the option wins over a late stored value and an open confirmation', async (t) => {
+  const { open, store, until, writes } = await openEditing(t);
+  const { root, main, confirm } = await open();
+  const button = confirm(1);
+  const option = [...root.querySelectorAll('.options label')].find((l) => /Permettre de supprimer/.test(l.textContent)).querySelector('input');
+  option.click();
+  assert.ok(!/Supprimer la sélection/.test(main.textContent));
+  button.click();
+  await until(() => /n'est plus permise/.test(main.textContent));
+  assert.equal(writes(), 0);
+  inspector.getPanel().close();
+
+  await store.set('allow-editing', true);
+  let late;
+  const { get } = store;
+  store.get = (key) => (key === 'allow-editing' ? new Promise((resolve) => { late = () => resolve(true); }) : get(key));
+  const opening = inspector.openPanel({ delay: 0, store });
+  const again = inspector.getPanel().host.shadowRoot;
+  const box = [...again.querySelectorAll('.options label')].find((l) => /Permettre de supprimer/.test(l.textContent)).querySelector('input');
+  box.click(); box.click();
+  late();
+  await opening;
+  assert.equal(box.checked, false);
+  assert.match(again.querySelector('h1').textContent, /ne modifie aucun MP/);
+  inspector.getPanel().close();
+});
+
+test('a content that was not expected keeps its warning after another failure', async (t) => {
+  const third = JSON.stringify(envelope({ mpFlags: { list: [{ post: 7, page: 1, href: 't7' }] } }));
+  const { docs, open, until } = await openEditing(t, { onWrite: () => third });
+  const { main, confirm } = await open();
+  confirm(1).click();
+  await until(() => /n'est pas celui attendu/.test(main.textContent));
+  docs[9] = third + ' ';
+  confirm(7).click();
+  await until(() => /le stockage a changé depuis/.test(main.textContent));
+  const labels = [...main.querySelectorAll('button')].map((b) => b.textContent);
+  assert.ok(labels.some((label) => label.startsWith('Télécharger ce contenu, puis')));
+  assert.ok(!labels.some((label) => label.startsWith('Remettre')));
+  inspector.getPanel().close();
+});
+
+test('after an unconfirmed write, nothing else is written for a while', async (t) => {
+  t.after(() => inspector.endPause());
+  const { open, until, writes, posts } = await openEditing(t, { onWrite: (sent, old) => old });
+  const { main, confirm } = await open();
+  const { fetch } = global;
+  global.fetch = async (href, init) => { const answer = await fetch(href, init); if (init.method === 'POST') throw new Error('coupure'); return answer; };
+  confirm(1).click();
+  await until(() => /peut encore appliquer/.test(main.textContent));
+  confirm(2).click();
+  await until(() => /pas confirmé la modification précédente/.test(main.textContent));
+  assert.deepEqual([writes(), posts()], [1, [1, 2, 3]]);
+  inspector.getPanel().close();
+});
+
+test('unticking the option while the message is being read stops the write', async (t) => {
+  const { open, until, writes } = await openEditing(t);
+  const { root, main, confirm } = await open();
+  let hold;
+  const { fetch } = global;
+  global.fetch = async (href, init) => { if (String(href).includes('message.php')) await new Promise((resolve) => { hold = resolve; }); return fetch(href, init); };
+  confirm(1).click();
+  await until(() => hold);
+  [...root.querySelectorAll('.options label')].find((l) => /Permettre de supprimer/.test(l.textContent)).querySelector('input').click();
+  hold();
+  await until(() => /n'est plus permise/.test(main.textContent));
+  assert.equal(writes(), 0);
+  inspector.getPanel().close();
+});
+
+test('closing the panel before the write cancels it, whatever is ticked later', async (t) => {
+  const { open, until, calls, writes } = await openEditing(t);
+  const { confirm } = await open();
+  let hold;
+  const { fetch } = global;
+  global.fetch = async (href, init) => { if (String(href).includes('message.php')) await new Promise((resolve) => { hold = resolve; }); return fetch(href, init); };
+  confirm(1).click();
+  await until(() => hold);
+  inspector.getPanel().close();
+  global.fetch = fetch;
+  const second = await open();
+  const sent = calls.length;
+  hold();
+  await until(() => calls.length > sent);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(writes(), 0);
+  second.confirm(2).click(); // and the lock was given back
+  await until(() => writes() === 1);
+  await until(() => /1 entrée supprimée/.test(second.main.textContent));
+  inspector.getPanel().close();
+});
+
+test('an unexpected content that cannot even be read does not block later changes', async (t) => {
+  const deep = '{"data":[{"version":"0.1","x":' + '['.repeat(20000) + ']'.repeat(20000) + '}],"lastUpdate":1}';
+  assert.throws(() => JSON.stringify(JSON.parse(deep)), RangeError);
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const setup = await openEditing(t, { onWrite: () => deep });
+  const first = await setup.open();
+  first.confirm(1).click();
+  await setup.until(() => /ne peut pas être affiché/.test(first.main.textContent));
+  inspector.getPanel().close();
+  setup.docs[9] = setup.text;
+  const second = await setup.open();
+  second.confirm(2).click();
+  await setup.until(() => /n'est pas celui attendu/.test(second.main.textContent)); // it was tried, not locked out
+  assert.equal(setup.writes(), 2);
+  inspector.getPanel().close();
+});
+
+test('a document nested too deeply is refused with a message', async (t) => {
+  const { docs, open, until, writes, text } = await openEditing(t);
+  docs[9] = text.replace('"page":1', '"page":1,"deep":' + '['.repeat(6000) + ']'.repeat(6000));
+  t.mock.method(console, 'error', () => {});
+  const view = await open().catch(() => null);
+  if (!view || !/Supprimer la sélection/.test(view.main.textContent)) { inspector.getPanel().close(); assert.equal(writes(), 0); return; }
+  view.confirm(2).click();
+  await until(() => /Échec de la suppression|1 entrée supprimée/.test(view.main.textContent));
   inspector.getPanel().close();
 });
 

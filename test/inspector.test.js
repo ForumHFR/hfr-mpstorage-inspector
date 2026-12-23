@@ -246,7 +246,7 @@ const link = (post, page, message) => `https://forum.hardware.fr/forum2.php?conf
 
 test('consistent positions have no problem', () => {
   const [a, b] = inspector.decodeFlags({ list: [flag(1, 3, 50, link(1, 3, 50)), flag(2, 1, 60)] }, { 1: 'Mon DT' });
-  assert.deepEqual(a, { id: 1, page: 3, message: 50, title: 'Mon DT', problems: [], writer: 'DTCloud' });
+  assert.deepEqual(a, { index: 0, missing: false, id: 1, page: 3, message: 50, title: 'Mon DT', problems: [], writer: 'DTCloud' });
   assert.deepEqual([b.title, b.writer, b.problems], [null, 'HFR4K', []]); // unknown title is not an absence
 });
 
@@ -578,6 +578,119 @@ test('an alert lost by HFR is reported with its text, and so is a change that di
   assert.equal(await save((sent) => sent), null);
 });
 
+// ---------------------------------------------------------------- removing entries
+
+test('removing items leaves the rest of the text as it was, byte for byte', () => {
+  const text = String.raw`{ "data" : [ {"version":"0.2"}, {"version":"0.1", "x":"]}\\\",{[ \ud83d\ude00 \u00e9 é", "big":12345678901234567890,
+    "mpFlags":{"list":[1]}, "mpFlags" : {"list" : [ {"post":1,"t":"a]\"},"} , [2,{"b":[]}],"trois" , -4.5e3 ],"lastUpdate":1.0} } ],"sourceName":"x","lastUpdate":5}`;
+  const list = '[ {"post":1,"t":"a]\\"},"} , [2,{"b":[]}],"trois" , -4.5e3 ]';
+  assert.ok(text.includes(list));
+  const check = (indexes, expected) => assert.equal(inspector.removeItems(text, 'mpFlags', indexes), text.replace(list, () => expected));
+  check([0], '[[2,{"b":[]}],"trois",-4.5e3]');
+  check([1, 3], '[{"post":1,"t":"a]\\"},"},"trois"]');
+  check([0, 1, 2, 3], '[]');
+});
+
+test('removing refuses what it does not understand', () => {
+  const good = JSON.stringify(FULL);
+  for (const [text, key, indexes] of [
+    [good, 'mpFlags', []], [good, 'mpFlags', [2]], [good, 'mpFlags', [-1]], [good, 'mpFlags', [0.5]], [good, 'absent', [0]], [good, 'constructor', [0]],
+    ['{', 'mpFlags', [0]], ['', 'mpFlags', [0]], ['null', 'mpFlags', [0]],
+    [JSON.stringify(envelope({ mpFlags: { list: 'x' } })), 'mpFlags', [0]],
+    [JSON.stringify(envelope({ mpFlags: { list: [1] } }, { lastUpdate: 0 })), 'mpFlags', [0]],
+  ]) assert.equal(inspector.removeItems(text, key, indexes), null, text.slice(0, 40) + key + indexes);
+});
+
+test('removing agrees with JSON on random documents', () => {
+  let seed = 7;
+  const random = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+  const value = (depth) => [() => null, () => random(1000) / 8 - 50, () => ['', '"', '\\', ']},', 'é\n', '\ud83d\ude00'][random(6)] + random(9), () => Boolean(random(2)),
+    () => Array.from({ length: random(4) }, () => value(depth - 1)),
+    () => Object.fromEntries(Array.from({ length: random(4) }, () => ['k"' + random(9), value(depth - 1)]))][random(depth > 0 ? 6 : 4)]();
+  for (let round = 0; round < 300; round++) {
+    const list = Array.from({ length: 1 + random(6) }, () => value(3));
+    const before = envelope({ a: value(3), mpFlags: { z: value(2), list }, b: value(3) });
+    const text = JSON.stringify(before, null, random(3));
+    const indexes = list.map((_, i) => i).filter(() => random(2));
+    if (!indexes.length) continue;
+    before.data[0].mpFlags.list = list.filter((_, i) => !indexes.includes(i));
+    assert.deepEqual(JSON.parse(inspector.removeItems(text, 'mpFlags', indexes)), JSON.parse(JSON.stringify(before)));
+  }
+});
+
+const TARGET = { id: 7, numreponse: 70 };
+const BEFORE = JSON.stringify(FULL);
+const NEXT = inspector.removeItems(BEFORE, 'mpFlags', [0]);
+const replace = (account = 'inbox:alice', next = NEXT) => inspector.replaceStorage(TARGET, BEFORE, next, account, { delay: 0 });
+
+test('the storage message is written once, with the fields of its own form', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const docs = { 7: BEFORE };
+  const calls = forum({ inboxPages: [], docs });
+  await replace();
+  assert.equal(docs[7], NEXT);
+  const writes = calls.filter((c) => c.init.method !== 'GET');
+  assert.deepEqual(writes.map((c) => c.url.href), ['https://forum.hardware.fr/bdd.php?config=hfr.inc']);
+  assert.deepEqual(Object.fromEntries(writes[0].init.body), {
+    numreponse: '70', post: '7', sujet: HASH, cat: 'prive', hash_check: 'secret', pseudo: 'Alice', signature: '1', content_form: NEXT,
+  });
+});
+
+test('nothing is written when the storage, the account or the message is not the expected one', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const refused = async (setup, ...args) => {
+    const calls = forum({ inboxPages: [], docs: { 7: BEFORE }, ...setup });
+    await assert.rejects(replace(...args), inspector.HfrError);
+    assert.ok(calls.every((c) => c.init.method === 'GET'));
+  };
+  await refused({ docs: { 7: BEFORE + ' ' } });
+  await refused({ docs: {} });
+  await refused({ titles: { 7: 'Autre MP' } });
+  await refused({}, 'inbox:bob');
+  await refused({}, null);
+  await refused({}, 'inbox:alice', NEXT.replace('exemple', '\ud83d\ude00'));
+  const extra = (html) => ({ docs: { 7: BEFORE }, addToForm: html });
+  await refused(extra('<input name="numreponse" value="71">'));
+  await refused(extra('<input name="cat" value="10">'));
+  await refused(extra('<textarea name="content_form">x</textarea>'));
+  for (const next of ['', '{', '{}', '{"data":[],"lastUpdate":1}']) await refused({}, 'inbox:alice', next);
+});
+
+test('the result is what the message contains, not what HFR answers', async (t) => {
+  t.after(() => login(null));
+  login('Alice');
+  const failure = (onWrite) => {
+    forum({ inboxPages: [], docs: { 7: BEFORE }, onWrite });
+    return replace().then(() => null, (error) => error);
+  };
+  const ignored = await failure((sent, old) => old);
+  assert.match(ignored.message, /pas enregistré/);
+  assert.equal(ignored.actual, undefined);
+  assert.equal((await failure((sent) => sent.slice(0, 20))).actual, NEXT.slice(0, 20));
+  // The answer is lost, but the change was made.
+  const docs = { 7: BEFORE };
+  forum({ inboxPages: [], docs });
+  const { fetch } = global;
+  global.fetch = async (href, init) => { const answer = await fetch(href, init); if (init.method === 'POST') throw new Error('coupure'); return answer; };
+  await replace();
+  assert.equal(docs[7], NEXT);
+  // The answer is lost and nothing changed yet: HFR may still apply it.
+  forum({ inboxPages: [], docs: { 7: BEFORE }, onWrite: (sent, old) => old });
+  const working = global.fetch;
+  global.fetch = async (href, init) => { const answer = await working(href, init); if (init.method === 'POST') throw new Error('coupure'); return answer; };
+  await assert.rejects(replace(), (error) => error.pause === true && /peut encore appliquer/.test(error.message));
+  // The answer is lost, and another script wrote.
+  forum({ inboxPages: [], docs: { 7: BEFORE }, onWrite: () => '{}' });
+  const other = global.fetch;
+  global.fetch = async (href, init) => { const answer = await other(href, init); if (init.method === 'POST') throw new Error('coupure'); return answer; };
+  await assert.rejects(replace(), (error) => error.pause === true && error.actual === '{}' && /peut encore appliquer/.test(error.message));
+  // Afterwards nothing can be read.
+  forum({ inboxPages: [], docs: { 7: BEFORE }, onWrite: () => undefined });
+  await assert.rejects(replace(), /pas pu être vérifié/);
+});
+
 // ---------------------------------------------------------------- network guard
 
 test('hfrGet refuses any other page, and only ever sends GET', async () => {
@@ -596,11 +709,14 @@ test('hfrGet refuses any other page, and only ever sends GET', async () => {
   }
 });
 
-test('the source has a single fetch, and a single write path that cannot reach messages', () => {
+test('the source has a single fetch, and two write paths, each with a single caller', () => {
   const source = fs.readFileSync(path.join(__dirname, '../hfr-mpstorage-inspector.user.js'), 'utf8');
   assert.equal(source.match(/\bfetch\(/g).length, 1);
-  assert.doesNotMatch(source, /bdd\.php|bddpost|nonlu|XMLHttpRequest|sendBeacon|WebSocket|\.submit\(|@require|@connect/i);
-  assert.deepEqual(source.match(/\bmethod: '\w+'/g), ["method: 'GET'", "method: 'GET'", "method: 'POST'"]);
+  assert.doesNotMatch(source, /bddpost|nonlu|XMLHttpRequest|sendBeacon|WebSocket|\.submit\(|@require|@connect/i);
+  assert.deepEqual(source.match(/\bmethod: '\w+'/g), ["method: 'GET'", "method: 'GET'", "method: 'POST'", "method: 'POST'"]);
+  assert.equal(source.match(/bdd\.php/g).length, 1);
+  assert.equal(source.match(/\bwriteStorage\(/g).length, 2); // its definition, and replaceStorage
+  assert.equal(source.match(/\breplaceStorage\(/g).length, 2); // its definition, and the panel
   assert.equal(source.match(/\bwriteProfile\(/g).length, 2); // its definition, and savePointer
   assert.equal(source.match(/\bsavePointer\(/g).length, 2); // its definition, and the panel
   assert.doesNotMatch(source, /(inner|outer)HTML\s*=[^=]|insertAdjacentHTML|document\.write|\beval\(/);
