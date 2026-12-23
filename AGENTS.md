@@ -12,6 +12,7 @@ Userscript de lecture et d'analyse du MPStorage v0.1 de forum.hardware.fr.
 - **La mémoire locale ne garde que l'emplacement des MP de stockage et les titres des DT qui ont une position**, par compte (cookie `md_user`), jamais le stockage. Seule exception : les copies locales, que l'utilisateur doit activer dans les options.
 - **Aucune capture réelle dans le dépôt** : les tests utilisent des données inventées.
 - Code et commits en anglais, interface et documentation en français.
+- Commits au format Conventional Commits : `feat(profile): …`, `fix(inbox): …`, `docs: …`, `test: …`.
 - À chaque changement de comportement : `@version`, `VERSION`, `package.json`, le changelog de l'en-tête et `CHANGELOG.md`.
 
 ## Pièges de HFR
