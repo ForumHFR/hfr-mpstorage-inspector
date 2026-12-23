@@ -357,12 +357,14 @@ test('entries can only be removed once allowed, after a backup and a confirmatio
   option.checked = true;
   option.dispatchEvent(new dom.window.Event('change'));
   assert.doesNotMatch(root.querySelector('h1').textContent, /ne modifie aucun MP/);
+  assert.equal(button('Supprimer la sélection'), undefined); // one by one unless asked
+  button('Sélectionner plusieurs').click();
   assert.equal(button('Supprimer la sélection').disabled, true);
   button('Sélectionner les DT absents').click();
   assert.equal(button('Supprimer la sélection').textContent, 'Supprimer la sélection (1)');
   button('Supprimer la sélection').click();
   assert.match(main.textContent, /MP 100002 · page 2 · absent de la boîte/);
-  button('Annuler').click();
+  [...main.querySelectorAll('button')].find((b) => b.textContent === 'Annuler').click();
   assert.deepEqual([writes(), blobs.length], [0, 0]);
 
   button('Supprimer la sélection').click();
@@ -378,8 +380,7 @@ test('entries can only be removed once allowed, after a backup and a confirmatio
 
   // Another script writes meanwhile: nothing is overwritten.
   docs[1] = text.replace('exemple_pseudo', 'autre_pseudo');
-  main.querySelector('[aria-label="Sélectionner exemple_pseudo · 26/01/2020 01:53"], [aria-label^="Sélectionner exemple_pseudo"]').click();
-  button('Supprimer la sélection (1)').click();
+  main.querySelector('[aria-label^="Supprimer exemple_pseudo"]').click();
   [...main.querySelectorAll('button')].find((b) => b.textContent === 'Supprimer').click();
   await until(/Échec de la suppression : le stockage a changé/);
   assert.match(docs[1], /autre_pseudo/);
@@ -390,8 +391,10 @@ test('entries can only be removed once allowed, after a backup and a confirmatio
   docs[1] = text;
   await inspector.openPanel({ delay: 0, store });
   const again = inspector.getPanel().host.shadowRoot.querySelector('main').textContent;
-  assert.match(again, /Supprimer la sélection/);
-  assert.match(again, /reparcourez-la d'abord/);
+  assert.match(again, /Sélectionner plusieurs lignes/);
+  const reopened = inspector.getPanel().host.shadowRoot.querySelector('main');
+  [...reopened.querySelectorAll('button')].find((b) => b.textContent.startsWith('Sélectionner plusieurs')).click();
+  assert.match(reopened.textContent, /reparcourez-la d'abord/);
   inspector.getPanel().close();
 });
 
@@ -413,8 +416,7 @@ async function openEditing(t, setup = {}) {
     const main = root.querySelector('main');
     const click = (label) => [...main.querySelectorAll('button')].find((b) => b.textContent.startsWith(label)).click();
     const confirm = (id) => {
-      main.querySelector('[aria-label^="Sélectionner MP ' + id + ' "]').click();
-      click('Supprimer la sélection');
+      main.querySelector('[aria-label^="Supprimer MP ' + id + ' "]').click();
       return [...main.querySelectorAll('button')].find((b) => b.textContent === 'Supprimer');
     };
     return { root, main, click, confirm };
@@ -426,6 +428,29 @@ async function openEditing(t, setup = {}) {
   const posts = () => JSON.parse(docs[9]).data[0].mpFlags.list.map((flag) => flag.post);
   return { text, docs, calls, store, blobs, open, until, posts, writes: () => calls.filter((c) => c.init.method !== 'GET').length };
 }
+
+test('one by one: the confirmation is under its row, one backup is enough, and views stay as they were', async (t) => {
+  const { blobs, text, open, until, posts } = await openEditing(t);
+  const { main, confirm } = await open();
+  confirm(2);
+  const line = main.querySelector('tr.confirm');
+  assert.match(line.previousElementSibling.textContent, /MP\u00a02/);
+  assert.equal(line.cells[0].colSpan, line.previousElementSibling.cells.length);
+  assert.ok([...main.querySelectorAll('button.remove')].every((b) => b.disabled));
+  [...line.querySelectorAll('button')].find((b) => b.textContent === 'Annuler').click();
+  assert.equal(main.querySelector('tr.confirm'), null);
+  assert.ok([...main.querySelectorAll('button.remove')].every((b) => !b.disabled));
+
+  main.querySelector('details[data-view]').open = false;
+  confirm(2).click();
+  await until(() => posts().length === 2 && /1 entrée supprimée/.test(main.textContent));
+  assert.equal(main.querySelector('details[data-view]').open, false);
+  confirm(3).click();
+  await until(() => posts().length === 1 && !main.querySelector('tr.confirm'));
+  assert.deepEqual(posts(), [1]);
+  assert.deepEqual([blobs.length, await blobs[0].text()], [1, text]);
+  inspector.getPanel().close();
+});
 
 test('a confirmation never applies to another content than the one it was made on', async (t) => {
   const { store, open, until, posts, writes } = await openEditing(t);
@@ -496,7 +521,7 @@ test('unticking the option wins over a late stored value and an open confirmatio
   const button = confirm(1);
   const option = [...root.querySelectorAll('.options label')].find((l) => /Permettre de supprimer/.test(l.textContent)).querySelector('input');
   option.click();
-  assert.ok(!/Supprimer la sélection/.test(main.textContent));
+  assert.ok(!/Sélectionner plusieurs/.test(main.textContent));
   button.click();
   await until(() => /n'est plus permise/.test(main.textContent));
   assert.equal(writes(), 0);
@@ -606,7 +631,7 @@ test('a document nested too deeply is refused with a message', async (t) => {
   docs[9] = text.replace('"page":1', '"page":1,"deep":' + '['.repeat(6000) + ']'.repeat(6000));
   t.mock.method(console, 'error', () => {});
   const view = await open().catch(() => null);
-  if (!view || !/Supprimer la sélection/.test(view.main.textContent)) { inspector.getPanel().close(); assert.equal(writes(), 0); return; }
+  if (!view || !/Sélectionner plusieurs/.test(view.main.textContent)) { inspector.getPanel().close(); assert.equal(writes(), 0); return; }
   view.confirm(2).click();
   await until(() => /Échec de la suppression|1 entrée supprimée/.test(view.main.textContent));
   inspector.getPanel().close();

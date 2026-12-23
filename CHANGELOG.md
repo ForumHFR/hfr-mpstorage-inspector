@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1 — 2026-12-23
+
+- Un bouton ✕ sur chaque ligne supprime une entrée, avec la confirmation juste en dessous. « Sélectionner plusieurs lignes » affiche les cases
+- Les cases sont alignées avec le texte, et la page ne bouge plus après une suppression
+- L'ancien contenu n'est téléchargé qu'une fois, pas à chaque suppression
+
 ## 0.9.0 — 2026-12-23
 
 - Peut supprimer des entrées du stockage, ligne par ligne : positions de DT et liste noire (#23). C'est désactivé par défaut, dans les options

@@ -2,7 +2,7 @@
 // @name         [HFR] MPStorage Inspector
 // @namespace    https://github.com/ForumHFR/hfr-mpstorage-inspector
 // @icon         https://forum.hardware.fr/favicon.ico
-// @version      0.9.0
+// @version      0.9.1
 // @description  Lit et analyse le MPStorage de votre compte forum.hardware.fr
 // @author       xat
 // @match        https://forum.hardware.fr/*
@@ -19,6 +19,7 @@
 // @license      MIT
 // ==/UserScript==
 // --- Changelog ---
+//   0.9.1 - Suppression en un clic sur chaque ligne, ou de plusieurs lignes a la fois
 //   0.9.0 - Suppression d'entrees du stockage (positions DT, liste noire), en option, avec sauvegarde et annulation
 //   0.8.0 - Emplacement du stockage dans le profil : lu a l'ouverture, enregistre ou retire sur clic
 //   0.7.2 - Bouton Sauvegarder a cote du titre de chaque MP de stockage
@@ -37,7 +38,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.9.0';
+  const VERSION = '0.9.1';
   const ORIGIN = 'https://forum.hardware.fr';
   const STORAGE_HASH = 'a2bcc09b796b8c6fab77058ff8446c34';
   const STORAGE_RECIPIENT = 'multimp';
@@ -1289,7 +1290,11 @@
     .color { display:inline-block; margin-right:12px; } .swatch { display:inline-block; width:12px; height:12px; margin-right:4px; border:1px solid var(--line); vertical-align:-1px; }
     td .actions { margin:0; }
     ol { margin:4px 0; padding-left:22px; }
-    .notice { background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:6px 10px; margin:8px 0; } th:empty, td:has(> input) { padding-right:8px; } td input { margin:0; }
+    .notice { background:var(--soft); border:1px solid var(--line); border-radius:5px; padding:6px 10px; margin:8px 0; }
+    section > .notice { position:sticky; bottom:8px; } .bar { position:sticky; bottom:0; z-index:1; background:var(--bg); }
+    td.pick { vertical-align:middle; padding-right:8px; } td.pick input { display:block; width:16px; height:16px; margin:0; }
+    tr.confirm td > div { width:0; min-width:100%; } /* does not widen the columns */
+    button.remove { display:block; padding:0 6px; line-height:1.4; font-size:12px; background:none; } button.remove:hover, button.remove:focus-visible { color:var(--bad); border-color:var(--bad); } button:disabled { opacity:.5; cursor:default; }
     .title { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; } .title h2 { margin:0; }
     .advice { display:block; color:var(--dim); }
     .options { display:flex; flex-wrap:wrap; gap:4px 40px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--soft); } .options[hidden] { display:none; }
@@ -1424,47 +1429,87 @@
   }
 
   /**
-   * Adds a box to each row of a list, and what is needed to remove the checked ones. `items` follow the rows.
+   * Adds a remove button to each row of a list, or boxes to remove several rows at once. `items` follow the rows.
    * `remove` receives the indexes in the stored list. `preset` is { label, matches }, or a sentence saying why there is none.
    */
   function selectable(list, items, nameOf, remove, preset) {
-    const boxes = items.map((item) => h('input', { type: 'checkbox', 'aria-label': 'Sélectionner ' + nameOf(item) }));
+    const body = list.querySelector('tbody');
+    const cells = items.map(() => h('td', { class: 'pick' }));
     list.querySelector('thead tr').prepend(h('th', {}));
-    list.querySelectorAll('tbody tr').forEach((tr, row) => tr.prepend(h('td', {}, boxes[row])));
-    const chosen = () => items.filter((_, row) => boxes[row].checked);
-    const area = h('div', {});
-    const idle = () => {
-      for (const box of boxes) box.disabled = false;
-      const button = h('button', { type: 'button', onclick: ask }, '');
-      const refresh = () => {
-        button.disabled = !chosen().length;
-        button.textContent = 'Supprimer la sélection (' + chosen().length + ')';
-      };
-      for (const box of boxes) box.onchange = refresh;
-      refresh();
-      area.replaceChildren(h('div', { class: 'actions' }, button, typeof preset === 'object' && items.some(preset.matches) ? h('button', {
-        type: 'button', onclick: () => { items.forEach((item, row) => { boxes[row].checked = preset.matches(item); }); refresh(); },
-      }, preset.label) : null), ...(typeof preset === 'string' ? [h('p', { class: 'dim' }, preset)] : []));
-    };
-    const ask = () => {
-      const picked = chosen();
-      for (const box of boxes) box.disabled = true;
+    [...body.rows].forEach((tr, row) => tr.prepend(cells[row]));
+    const top = h('div', { class: 'actions' });
+    const bar = h('div', { class: 'bar' });
+
+    const confirmation = (picked, cancelled) => {
+      const status = h('span', { class: 'dim', role: 'status' });
       const confirm = h('button', { type: 'button', onclick: () => {
         confirm.disabled = cancel.disabled = true;
         status.textContent = 'Suppression…';
         remove(picked.map(({ index }) => index));
       } }, 'Supprimer');
-      const cancel = h('button', { type: 'button', onclick: idle }, 'Annuler');
-      const status = h('span', { class: 'dim', role: 'status' });
-      area.replaceChildren(
-        h('p', {}, 'Supprimer ' + plural(picked.length, 'entrée') + ' de votre MPStorage ?'),
-        h('pre', { tabindex: '0' }, picked.map(nameOf).join('\n')),
-        h('p', { class: 'dim' }, 'Le contenu actuel est d\'abord téléchargé. Fermez vos autres onglets du forum : DTCloud, HFR4K ou SuperFavs peuvent y remettre l\'ancien contenu.'),
+      const cancel = h('button', { type: 'button', onclick: cancelled }, 'Annuler');
+      const node = h('div', {},
+        picked.length > 1 ? h('p', {}, 'Supprimer ces ' + picked.length + ' entrées de votre MPStorage ?') : h('p', {}, 'Supprimer « ' + nameOf(picked[0]) + ' » de votre MPStorage ?'),
+        picked.length > 1 ? h('pre', { tabindex: '0' }, picked.map(nameOf).join('\n')) : null,
+        h('p', { class: 'dim' }, 'L\'ancien contenu est téléchargé avant la première suppression. Fermez vos autres onglets du forum : DTCloud, HFR4K ou SuperFavs peuvent le remettre.'),
         h('div', { class: 'actions' }, confirm, cancel, status));
-      confirm.focus();
+      return { node, focus: () => confirm.focus() };
     };
-    idle();
-    return h('div', {}, list, area);
+
+    const oneByOne = () => {
+      const buttons = items.map((item, row) => h('button', {
+        type: 'button', class: 'remove', title: 'Supprimer', 'aria-label': 'Supprimer ' + nameOf(item), onclick: () => ask(row),
+      }, '✕'));
+      const several = h('button', { type: 'button', onclick: inBatch }, 'Sélectionner plusieurs lignes');
+      const ask = (row) => {
+        for (const button of [...buttons, several]) button.disabled = true;
+        const { node, focus } = confirmation([items[row]], () => {
+          line.remove();
+          for (const button of [...buttons, several]) button.disabled = false;
+          buttons[row].focus();
+        });
+        const line = h('tr', { class: 'confirm' }, h('td', { colspan: String(body.rows[row].cells.length) }, node));
+        body.rows[row].after(line);
+        focus();
+      };
+      cells.forEach((cell, row) => cell.replaceChildren(buttons[row]));
+      top.replaceChildren(several);
+      bar.replaceChildren();
+    };
+
+    const inBatch = () => {
+      const boxes = items.map((item) => h('input', { type: 'checkbox', 'aria-label': 'Sélectionner ' + nameOf(item) }));
+      const chosen = () => items.filter((_, row) => boxes[row].checked);
+      const back = h('button', { type: 'button', onclick: oneByOne }, 'Annuler la sélection');
+      const button = h('button', { type: 'button', onclick: () => {
+        for (const control of [...boxes, ...top.children]) control.disabled = true;
+        const { node, focus } = confirmation(chosen(), idle);
+        bar.replaceChildren(node);
+        focus();
+      } });
+      const refresh = () => {
+        button.disabled = !chosen().length;
+        button.textContent = 'Supprimer la sélection (' + chosen().length + ')';
+      };
+      const idle = () => {
+        for (const control of [...boxes, ...top.children]) control.disabled = false;
+        refresh();
+        bar.replaceChildren(h('div', { class: 'actions' }, button));
+      };
+      for (const box of boxes) box.addEventListener('change', refresh);
+      cells.forEach((cell, row) => cell.replaceChildren(boxes[row]));
+      top.replaceChildren(back);
+      if (typeof preset === 'string') top.append(h('span', { class: 'dim' }, preset));
+      else if (preset && items.some(preset.matches)) {
+        top.append(h('button', { type: 'button', onclick: () => {
+          items.forEach((item, row) => { boxes[row].checked = preset.matches(item); });
+          refresh();
+        } }, preset.label));
+      }
+      idle();
+    };
+    oneByOne();
+    return h('div', {}, top, list, bar);
   }
 
   function renderFlags(value, threads, entry, editing) {
@@ -1496,7 +1541,7 @@
     const search = h('input', { type: 'search', placeholder: 'Chercher un pseudo', 'aria-label': 'Chercher un pseudo' });
     search.addEventListener('input', () => {
       const wanted = search.value.trim().toLowerCase();
-      list.querySelectorAll('tbody tr').forEach((tr, index) => {
+      list.querySelectorAll('tbody tr:not(.confirm)').forEach((tr, index) => {
         tr.hidden = !(items[index].key || '').includes(wanted);
       });
     });
@@ -1650,7 +1695,7 @@
   function renderViews(entry, threads, editing) {
     return VIEWS.filter(({ key, has }) => (has ? has(entry) : Object.hasOwn(entry, key))).map(({ key, title, render, open }) => {
       const content = render(entry[key], threads, entry, editing) || [h('p', {}, 'Format inattendu : voyez l\'arbre ci-dessous.')];
-      return h('details', open ? { class: 'view', open: '' } : { class: 'view' }, h('summary', {}, title), content);
+      return h('details', { class: 'view', 'data-view': title, ...(open ? { open: '' } : {}) }, h('summary', {}, title), content);
     });
   }
 
@@ -1792,7 +1837,7 @@
     const { row, text, notice } = storage;
     const editing = edit && storage.numreponse && storage.entry && libraryAccepts(storage.value)
       ? { fresh: edit.fresh, remove: (...args) => edit.remove(storage, text, ...args) } : null;
-    const section = h('section');
+    const section = h('section', { 'data-post': String(row.id) });
     const save = () => download(backupName(storage), text, section);
     // Offered for broken documents too: that is when a backup matters most.
     const known = row.page !== undefined; // false when opened through the pointer
@@ -1801,11 +1846,11 @@
         type: 'button', onclick: save, title: 'Télécharger le texte brut de ce MP. Il contient des données personnelles : ne le publiez pas.',
       }, '↓ Sauvegarder')),
       h('p', { class: 'dim' }, !known ? 'Ouvert directement' : 'Page ' + row.page + ' de la boîte · dernier message ' + (row.date || 'sans date') + ' · correspondant ' + (row.correspondent || 'inconnu')));
-    if (notice) {
-      section.append(h('div', { class: 'notice', role: 'status', tabindex: '-1' }, h('p', {}, notice.message), notice.undo && edit
+    const addNotice = () => {
+      if (notice) section.append(h('div', { class: 'notice', role: 'status', tabindex: '-1' }, h('p', {}, notice.message), notice.undo && edit
         ? h('div', { class: 'actions' }, h('button', { type: 'button', onclick: (event) => { event.target.disabled = true; edit.undo(storage, text, notice); } },
           notice.risky ? 'Télécharger ce contenu, puis le remplacer par l\'ancien' : 'Remettre l\'ancien contenu')) : null));
-    }
+    };
     const findings = (storage.findings || []).map((item) => finding(item.level, item.message, item.advice));
     if (storage.error) findings.push(finding('bad', storage.error));
     if (storage.blindSpot) findings.push(finding('warn', 'Invisible pour la bibliothèque MPStorage : ' + storage.blindSpot + '.',
@@ -1843,6 +1888,7 @@
         status),
       h('p', { class: 'dim' }, 'Le texte brut contient des données personnelles (pseudos, MP, sujets) : ne le publiez pas.'),
       structure);
+    addNotice();
     return section;
   }
 
@@ -2037,7 +2083,7 @@
         if (storage.text !== source) throw new HfrError('le stockage affiché a changé, recommencez');
         const next = prepare();
         await replaceStorage({ id: storage.row.id, numreponse: storage.numreponse }, source, next, report.account, { ...options, isAllowed: () => panel !== null && panel.host === host && allowing.checked }); // closing the panel cancels too
-        Object.assign(storage, describe(next), { notice: { message: done, undo: canUndo ? source : null } });
+        Object.assign(storage, describe(next), { notice: { message: done, undo: canUndo ? source : null }, saved: next });
       } catch (error) {
         if (!(error instanceof HfrError)) console.error('[MPStorage Inspector]', error);
         if (error.pause) pausedUntil = Date.now() + PAUSE_MS;
@@ -2065,13 +2111,14 @@
       if (!shown || shown.storages !== report.storages) return;
       show({ ...shown, copies });
       const notice = main.querySelectorAll('section')[report.storages.indexOf(storage)]?.querySelector('.notice');
-      if (notice) notice.focus();
+      if (notice) notice.focus({ preventScroll: true });
     };
     const edit = {
       remove: (storage, source, key, indexes) => change(storage, source, () => {
         const next = removeItems(source, key, indexes);
         if (next === null) throw new HfrError('le contenu de ce MP a une forme inattendue, rien n\'a été modifié');
-        download(backupName(storage), source, main);
+        // What this panel wrote itself only lacks entries that the first file has.
+        if (storage.saved !== source) download(backupName(storage), source, main);
         return next;
       }, {
         done: plural(indexes.length, 'entrée supprimée', 'entrées supprimées')
@@ -2084,7 +2131,18 @@
         return undo;
       }, { done: 'L\'ancien contenu est remis.', failed: 'Échec', canUndo: false }),
     };
+    const views = () => [...main.querySelectorAll('section[data-post] details[data-view]')]
+      .map((view) => [view.closest('section').dataset.post + ' ' + view.dataset.view, view]);
+    /** Draws the report again. The user keeps their place: what was open, and the scroll position. */
     const show = (report) => {
+      const wasOpen = new Map(views().map(([name, view]) => [name, view.open]));
+      const place = [window.scrollY, main.scrollTop];
+      draw(report);
+      for (const [name, view] of views()) if (wasOpen.has(name)) view.open = wasOpen.get(name);
+      if (window.scrollY !== place[0]) window.scrollTo(window.scrollX, place[0]);
+      if (main.scrollTop !== place[1]) main.scrollTop = place[1];
+    };
+    const draw = (report) => {
       shown = report;
       const titles = { ...Object.fromEntries(report.scan.rows.map((row) => [row.id, row.subject])), ...report.threads };
       const copies = renderCopies(report, titles, async (kept) => {
